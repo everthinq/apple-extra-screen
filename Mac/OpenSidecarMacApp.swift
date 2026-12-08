@@ -125,6 +125,9 @@ final class DeviceSession: ObservableObject, Identifiable {
     // error text remains. A failed session must never swallow a fresh
     // connect for its device the way a live one does.
     @Published var failed = false
+    /// leaveAWDL was tried (once per session: if the router path fails, the
+    /// dial fallback may land on AWDL again — don't loop).
+    var leftAWDLOnce = false
     // Receiver's per-install identity (from hello) — the key for recognizing
     // the same physical device across USB and WiFi.
     var deviceID: String?
@@ -333,7 +336,10 @@ final class SenderController: ObservableObject {
         monitor.start(queue: .main)
         pathMonitor = monitor
         awdlTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updateAWDLBrowsing() }
+            Task { @MainActor in
+                self?.updateAWDLBrowsing()
+                self?.routeWiFiSessions()
+            }
         }
         updateAWDLBrowsing()
         usbWatcher = UsbmuxDeviceWatcher { [weak self] devices in
@@ -405,11 +411,7 @@ final class SenderController: ObservableObject {
         discovered = infraResults + awdlResults.filter { awdl in
             !infraResults.contains { sameDevice($0, awdl) }
         }
-        for s in sessions where !s.onUSB {
-            if case .wifi = s.target {
-                s.sender.dialPeerToPeer = wifiService(for: s, in: infraResults) == nil
-            }
-        }
+        routeWiFiSessions()
         logDiscoveredReceivers()
         endSessionsWhoseServiceVanished()
         autoConnect()
@@ -492,6 +494,23 @@ final class SenderController: ObservableObject {
     }
 
     // MARK: - Physical-device identity
+
+    /// Per Wi-Fi session: AWDL dials only for devices the router can't see,
+    /// and a session that landed on AWDL anyway (AWDL found it first) moves
+    /// to the router path once. Also runs on the 2 s AWDL timer, since the
+    /// path is learned after the browse results that led to the dial.
+    private func routeWiFiSessions() {
+        for s in sessions where !s.onUSB {
+            guard case .wifi = s.target else { continue }
+            let viaRouter = wifiService(for: s, in: infraResults)
+            s.sender.setDialPeerToPeer(viaRouter == nil)
+            if let viaRouter, s.sender.pathUsesAWDL, !s.leftAWDLOnce,
+               !UserDefaults.standard.bool(forKey: "peerToPeerDisabled") {
+                s.leftAWDLOnce = true
+                s.sender.leaveAWDL(for: viaRouter.endpoint)
+            }
+        }
+    }
 
     private func sameDevice(_ a: NWBrowser.Result, _ b: NWBrowser.Result) -> Bool {
         if let ia = txtID(of: a), let ib = txtID(of: b) { return ia == ib }
@@ -848,7 +867,7 @@ final class SenderController: ObservableObject {
                                awaitingWake: awaitingWake)
         let session = DeviceSession(id: id, target: target, name: name, sender: sender)
         if case .wifi(let result) = target {
-            sender.dialPeerToPeer = !infraResults.contains { sameDevice($0, result) }
+            sender.setDialPeerToPeer(!infraResults.contains { sameDevice($0, result) })
             session.wifiServiceName = serviceName(of: result)
         }
         sender.onStatus = { [weak session] text in

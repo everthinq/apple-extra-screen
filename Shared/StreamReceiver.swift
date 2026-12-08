@@ -482,6 +482,9 @@ final class StreamReceiver: ObservableObject {
                 finished = true
                 self.connection?.cancel()
                 self.connection = nil
+                self.listening = false
+                self.readvertiseToken &+= 1     // a pending swap must not restart
+                self.readvertiseInFlight = false
                 self.listener?.cancel()
                 self.listener = nil
                 self.listenerHealthy = false
@@ -640,6 +643,14 @@ final class StreamReceiver: ObservableObject {
     private var idleSince: Date? = .distantPast
     private var peerToPeerLoopGeneration = 0
     private static let idleBeforePeerToPeer: TimeInterval = 3
+    /// True while this receiver is meant to accept connections: set by
+    /// startListener, cleared when closeSession takes the listeners down
+    /// (sleep, stop). Nothing may bring a listener back while it's false —
+    /// a locked device must not accept the Mac's wake retries.
+    private var listening = false
+    /// A TCP-only listener swap waiting for the old listener's .cancelled.
+    private var readvertiseToken = 0
+    private var readvertiseInFlight = false
 
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }
@@ -658,8 +669,9 @@ final class StreamReceiver: ObservableObject {
         // later start() supersedes any leftover by generation.
         peerToPeerLoopGeneration &+= 1
         let generation = peerToPeerLoopGeneration
+        let q = queue   // captured alone: the loop must not keep self alive
         func tick() {
-            queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            q.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, self.pathMonitor != nil,
                       self.peerToPeerLoopGeneration == generation else { return }
                 self.updatePeerToPeer()
@@ -674,6 +686,14 @@ final class StreamReceiver: ObservableObject {
         return conn.state == .ready
     }
 
+    /// A session exists, even if momentarily .waiting/.preparing (Wi-Fi
+    /// roam): its UDP flows must survive, so it is never "idle".
+    private var hasSession: Bool {
+        guard let conn = connection else { return false }
+        if case .cancelled = conn.state { return false }
+        return !Self.isFailed(conn.state)
+    }
+
     private var sessionOnAWDL: Bool {
         guard let path = connection?.currentPath else { return false }
         if let remote = path.remoteEndpoint, "\(remote)".contains("%awdl") { return true }
@@ -683,21 +703,28 @@ final class StreamReceiver: ObservableObject {
     /// Replace only the TCP listener, once the old one has let go of the
     /// port (starting at once fails with EADDRINUSE, seen 2026-12-09).
     private func readvertiseTCPListener() {
+        guard listening, !readvertiseInFlight else { return }
         let old = listener
         listener = nil
         listenerHealthy = false
         guard let old else { startListener(udpToo: false); return }
+        readvertiseInFlight = true
+        readvertiseToken &+= 1
+        let token = readvertiseToken
         old.stateUpdateHandler = { [weak self] state in
-            guard let self, case .cancelled = state, self.listener == nil else { return }
+            guard let self, case .cancelled = state, token == self.readvertiseToken else { return }
+            self.readvertiseInFlight = false
+            // Closed/asleep meanwhile, or someone else already restarted.
+            guard self.listening, self.listener == nil else { return }
             self.startListener(udpToo: false)
         }
         old.cancel()
     }
 
     private func updatePeerToPeer() {
-        guard pathMonitor != nil else { return }
+        guard pathMonitor != nil, listening, !readvertiseInFlight else { return }
         let now = Date()
-        if sessionLive { idleSince = nil } else if idleSince == nil { idleSince = now }
+        if hasSession { idleSince = nil } else if idleSince == nil { idleSince = now }
         let idleLongEnough = idleSince.map { now.timeIntervalSince($0) >= Self.idleBeforePeerToPeer } ?? false
         let wanted = !onWiFiNetwork || idleLongEnough || sessionOnAWDL
         if wanted != peerToPeerWanted {
@@ -705,7 +732,7 @@ final class StreamReceiver: ObservableObject {
             Log.info("AWDL \(wanted ? "on" : "off") (wifi=\(onWiFiNetwork) idle=\(idleLongEnough) awdlSession=\(sessionOnAWDL))")
         }
         guard listenerPeerToPeer != wanted, pendingConnections.isEmpty else { return }
-        if !sessionLive {
+        if !hasSession {
             if idleLongEnough || !onWiFiNetwork { restartListener() }   // nothing to cut
         } else if !wanted {
             // Live session on the router or cable: re-advertise without AWDL.
@@ -898,6 +925,7 @@ final class StreamReceiver: ObservableObject {
     }
 
     private func startListener(udpToo: Bool = true) {
+        listening = true
         listenerPeerToPeer = peerToPeerWanted
         do {
             // noDelay matters most in THIS direction: touch events are tiny
@@ -975,8 +1003,9 @@ final class StreamReceiver: ObservableObject {
                 self.adopt(conn)
             }
         }
-        listener?.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        let created = listener
+        listener?.stateUpdateHandler = { [weak self, weak created] state in
+            guard let self, let created, self.listener === created else { return }
             switch state {
             case .ready:
                 self.listenerHealthy = true
@@ -985,10 +1014,13 @@ final class StreamReceiver: ObservableObject {
                 Log.info("listener failed: \(error) — restarting in 1s")
                 self.listenerHealthy = false
                 if !self.sessionLive { self.setStatus("Listener failed — restarting…") }
-                self.queue.asyncAfter(deadline: .now() + 1) {
-                    // Under a live session only the TCP listener: the UDP
+                self.queue.asyncAfter(deadline: .now() + 1) { [weak self, weak created] in
+                    // Only if this failed listener is still the current one:
+                    // a replacement that came up meanwhile must be left alone.
+                    guard let self, let created, self.listener === created, self.listening else { return }
+                    // Under a session only the TCP listener: the UDP
                     // listeners own the live cursor/video flows.
-                    if self.sessionLive {
+                    if self.hasSession {
                         self.readvertiseTCPListener()   // cancels, then restarts
                     } else {
                         self.restartListener()
@@ -1241,6 +1273,9 @@ final class StreamReceiver: ObservableObject {
     }
 
     private func resetStreamState() {
+        statsReportCounter = 0
+        reportFrames = 0; reportElapsed = 0; reportStalls = 0
+        reportUDPLost = 0; reportUDPNacks = 0
         buffer.removeAll(keepingCapacity: true)
         formatDesc = nil
         streamCodec = "h264"

@@ -12,7 +12,10 @@
 >   The overlay shows `WiFi` or `WiFi·UDP`.
 > - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network (used only when
 >   needed — it makes router Wi-Fi stutter). While idle the iPhone also advertises over AWDL, so
->   café Wi-Fi that hides devices from each other shouldn't stop it (not yet tested live).
+>   café Wi-Fi that hides devices from each other shouldn't stop it (not yet tested live); a
+>   session that lands on AWDL moves to the router as soon as the router can reach the phone.
+> - **Locking the iPhone ends the stream reliably** (fixes an iOS 27 quirk that let the Mac
+>   reconnect to a locked phone); unlocking reconnects in ~2 s.
 > - **Smoother on the M1:** the encoder works on 2 frames at once (no skipped frames).
 > - **Cable unchanged** (TCP over USB/Thunderbolt — already the fastest).
 > - Own app names (**"Extra Screen"**, bundle ids `local.extrascreen.*`), so it installs next to

@@ -66,7 +66,13 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   runs while idle, when the Mac has no Wi-Fi interface, or while a session
   rides AWDL. `discovered` = router list + devices only AWDL found (never the
   AWDL list alone); a Wi-Fi dial may use AWDL (`dialPeerToPeer`) only for a
-  device the router list lacks. AWDL detection = peer scoped `%awdl*`
+  device the router list lacks, or right after a router dial failed (client
+  isolation behind an mDNS gateway); a session that lands on AWDL while the
+  router sees the device moves to the router path once (`leaveAWDL`).
+  Receiver: `listening` gates every listener restart — false while
+  asleep/stopped (a locked phone must never accept the Mac's wake retries);
+  a session in `.waiting` (Wi-Fi roam) still counts as a session. iOS 27
+  bounces the scene to active ~0.1 s after a lock: ignored for 1.5 s. AWDL detection = peer scoped `%awdl*`
   (`MacSender.isAWDL`), not interface order.
 - **No UDP video over AWDL**: the receiver gets the datagrams but its replies
   (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.

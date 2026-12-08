@@ -294,9 +294,30 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var transportPolicy = TransportPolicy()
     /// Whether a Wi-Fi dial may use AWDL: only for a device the router's
     /// Bonjour can't see (receivers also advertise over AWDL while idle).
-    /// Set from the main actor, read when dialing; a Bool, a stale read only
-    /// affects one dial.
-    var dialPeerToPeer = true
+    /// Queue-confined; the controller sets it via setDialPeerToPeer.
+    private var dialPeerToPeer = true
+    /// A dial without AWDL failed: the router may list the device but block
+    /// traffic between clients (client isolation behind an mDNS gateway).
+    /// The next dial allows AWDL; cleared once a dial starts.
+    private var peerToPeerFallbackNextDial = false
+    private var lastDialUsedPeerToPeer = true
+
+    func setDialPeerToPeer(_ allowed: Bool) {
+        queue.async { self.dialPeerToPeer = allowed }
+    }
+
+    /// The session rides AWDL but the router can reach the device now
+    /// (AWDL found it first): move to the router path once — AWDL measured
+    /// ~100 ms p95 and gets no auto TCP/UDP.
+    func leaveAWDL(for endpoint: NWEndpoint) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped, self.pathUsesAWDL, case .tcp = self.transport else { return }
+            self.dialPeerToPeer = false
+            self.peerToPeerFallbackNextDial = false
+            Log.info("\(self.endpointName) rides AWDL but the router sees it — moving to the router path")
+            self.switchTransport(to: .tcp(endpoint))
+        }
+    }
     private var offeredVideoPort: Int?
     private var videoTransportSetting: String {
         if UserDefaults.standard.bool(forKey: "udpVideoDisabled") { return "tcp" }
@@ -2053,8 +2074,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         params.preferNoProxies = true
         // AWDL (Apple extra screen app fork): a Bonjour result seen only over
         // the peer-to-peer link must be dialable over it too.
-        params.includePeerToPeer = dialPeerToPeer
+        let peerToPeer = (dialPeerToPeer || peerToPeerFallbackNextDial)
             && !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
+        if peerToPeer, !dialPeerToPeer { Log.info("previous router dial failed — this dial allows AWDL") }
+        peerToPeerFallbackNextDial = false
+        lastDialUsedPeerToPeer = peerToPeer
+        params.includePeerToPeer = peerToPeer
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -2068,6 +2093,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, generation == self.dialGeneration, !self.stopped,
                   self.connection === conn, conn.state != .ready else { return }
             Log.info("dial timed out in \(conn.state) — redialing")
+            if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
             self.scheduleReconnect()
         }
         conn.stateUpdateHandler = { [weak self] state in
@@ -2084,6 +2110,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // Dial-phase state: this connection never carried the
                 // session, so its failure says nothing about a cable —
                 // plain reconnect, under the grace/refusal rules.
+                if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
                 self.scheduleReconnect()
             case .waiting(let error):
                 // On loopback there is no "path change" to wake us up again
@@ -2091,6 +2118,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // waiting as failure and poll by reconnecting.
                 Log.info("connection waiting: \(error) — will retry")
                 self.connectionReady = false
+                if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
                 // Read the queue-confined flag here (handler runs on queue),
                 // not inside the detached status Task.
                 let text = self.awaitingWake

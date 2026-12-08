@@ -658,7 +658,20 @@ final class ReceiverModel: ObservableObject {
         receiver.setRenderingPaused(true)
     }
 
+    /// Locking briefly reports the scene active again (seen 2026-12-09, iOS
+    /// 27: inactive → active 0.14 s after the lock signal → background).
+    /// That bounce must not re-arm the listener the lock just took down —
+    /// the Mac would reconnect to a locked phone. A real unlock and return
+    /// takes well over this window.
+    private var lockedAt: Date?
+    private static let lockBounceWindow: TimeInterval = 1.5
+
     func sceneDidActivate() {
+        if let lockedAt, Date().timeIntervalSince(lockedAt) < Self.lockBounceWindow {
+            Log.info("scene active right after locking — ignored (lock animation)")
+            return
+        }
+        lockedAt = nil
         endBackgroundAssertion()
         receiver.setRenderingPaused(false)
         // A fold while the app was in the background: announce the screen it
@@ -668,6 +681,7 @@ final class ReceiverModel: ObservableObject {
     }
 
     func deviceWillLock() {
+        lockedAt = Date()
         Log.info("device locking — sleeping now")
         goToSleep()
     }

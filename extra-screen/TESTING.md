@@ -132,3 +132,8 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - Recalibrated from live data: stalls per 5 s are 0-9 on clean Wi-Fi (content) → stalls count only with e2e95 > 40; first 2 windows of a session ignored (startup e2e95 70-90 caused a false switch).
 - Live: re-advertise keeps the session (p95 26-28 ms on TCP); flood 02:26:38 → UDP at 02:26:52 (TCP p95 140) → UDP 30-50 ms → back to TCP 02:28:08. ✅
 - Not tested live: client-isolated / different-network Wi-Fi discovery (needs a second network).
+
+## Review #2 fixes (2026-12-09 02:30-02:47, uncommitted)
+- 9 findings fixed (receiver `listening` gate for sleep/stop, roam keeps session, swap/retry races, tick retain, stats reset; Mac leaveAWDL, AWDL fallback after a failed router dial, queue-confined dialPeerToPeer).
+- Live lock test found an UPSTREAM bug: iOS 27 reports the scene active 0.14 s after locking → listener re-armed → Mac reconnected to a locked phone. Fixed (ignore activations within 1.5 s of the lock signal).
+- Live: p95 27 ms on router Wi-Fi; lock → Mac display down, stayed dark 80 s; unlock → reconnected in 2 s. After an app restart the Mac fell back to AWDL (router dial failed), landed on awdl0, and moved to en0 4 s later. ✅
