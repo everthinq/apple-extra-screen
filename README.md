@@ -1,3 +1,29 @@
+> ## This is "Extra Screen" — a personal fork of OpenDisplay
+>
+> Use an **iPhone, iPad or any Mac as a second screen** for a MacBook Air M1, over a
+> **cable or wireless** — including **AWDL** (the direct Wi-Fi link AirDrop uses, no
+> router needed) — with automatic switching. Private repo, not distributed.
+>
+> **What's different from OpenDisplay**
+> - **Wireless video over UDP with resend requests** (OpenDisplay's own tests showed this
+>   halves the worst Wi-Fi freezes). The overlay shows `WiFi·UDP` when it's active; it falls
+>   back to TCP on its own if UDP stops working.
+> - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network.
+> - **Cable unchanged** (TCP over USB/Thunderbolt — already the fastest).
+> - Own app names (**"Extra Screen"**, bundle ids `local.extrascreen.*`), so it installs next to
+>   the App Store OpenDisplay; never auto-updates to upstream.
+>
+> **Status (2026-12-08):** built and unit-tested, **not yet tested on devices.** Test order:
+> iPhone 11 Pro Max (iOS 27.2) → maybe iPhone 17 (iOS 27.2) → iPad Air 1 (iOS 12). The sender is
+> the MacBook Air M1.
+>
+> **Start here:** [extra-screen/TESTING.md](extra-screen/TESTING.md) (setup + test checklist) ·
+> [extra-screen/PLAN.md](extra-screen/PLAN.md) (plan, measured limits) ·
+> [extra-screen/HANDOFF.md](extra-screen/HANDOFF.md) (history) · [AGENTS.md](AGENTS.md) (for AI agents).
+> Everything below is upstream OpenDisplay's README.
+
+---
+
 <div align="center">
 
 <img src="public/logo.png" width="128" alt="OpenDisplay app icon" />

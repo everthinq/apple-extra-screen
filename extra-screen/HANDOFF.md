@@ -1,7 +1,7 @@
 # Second display (iPhone / iPad / iMac) + split-screen co-op — HANDOFF
 
 Status (2026-11-30): research only. No iMac bought yet. Nothing built.
-**2026-12-08 BUILT (first build): code in `opendisplay/` (branch `extra-screen`); test with TESTING.md — iPhone 11 Pro Max iOS 27.2 first, then iPhone 17 iOS 27.2 (maybe), iPad Air 1 later; sender = MacBook Air M1.**
+**2026-12-08 BUILT + review-fixed + PUSHED to private github.com/everthinq/apple-extra-screen (branch `extra-screen`; local clone `opendisplay/`; agent guide = its AGENTS.md, human intro = its README banner; doc copies in its `extra-screen/` folder — these files here are the masters); test with TESTING.md — iPhone 11 Pro Max iOS 27.2 first, then iPhone 17 iOS 27.2 (maybe), iPad Air 1 later; sender = MacBook Air M1.**
 **2026-12-08 re-review: PLAN.md rewritten from OpenDisplay's own measurements — M1 can't do 5K60 (encoder-bound, ~20 fps at 5K 1:1); iMac decode fine; cable stays TCP; wireless = UDP+NACK over router Wi-Fi or AWDL (measure which); iPad iOS 12 builds via GitHub Actions Xcode 16.**
 **2026-12-08: scope widened to iPhone 11 Pro Max + iPad Air 1 (MD788KN/B, owned) as receivers too. BUILD PLAN → PLAN.md (base = OpenDisplay fork + iOS 12 client; new = AWDL UDP transport + cable/AWDL switching).**
 

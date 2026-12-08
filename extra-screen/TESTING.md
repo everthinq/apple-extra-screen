@@ -1,6 +1,6 @@
 # Testing guide — "Apple extra screen app"
 
-Built 2026-12-08. Code: `~/Projects/imac-display/opendisplay` (fork of OpenDisplay, local branch `extra-screen`, commits `a98a42b` + `b508e96` (review fixes)). Plan: PLAN.md.
+Built 2026-12-08. Repo (private): github.com/everthinq/apple-extra-screen, branch `extra-screen`. Code: `~/Projects/imac-display/opendisplay` (fork of OpenDisplay, local branch `extra-screen`, commits `a98a42b` + `b508e96` (review fixes)). Plan: PLAN.md.
 
 ## Test order (decided by the user, 2026-12-08)
 | # | Receiver | OS | Status |
