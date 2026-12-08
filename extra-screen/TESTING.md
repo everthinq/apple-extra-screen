@@ -55,7 +55,7 @@ If something looks wrong, send me the Mac log: `~/Library/Logs/Extra Screen Dev/
 | A cable | 40 (mac cap 52, mostly static screen) | 16 / 18 | 31 (cumulative) | USB | 0 stalls, rtt 7 ms, encode 12 ms, 2 Mbit/s, 1240×2688 HEVC; landscape works (Orientation Lock was on) |
 | B Wi-Fi UDP | ~27 (YouTube is ~30 fps) | 25 / **47** (was ~100 before fix) | ~20–28 per 5 s | WiFi·UDP HEVC | 0 loss. FIX: phone advertised over AWDL → radio hopped off the router channel → p95 ~100 ms. Now AWDL only when the phone has no Wi-Fi network (StreamReceiver path monitor). Router: 5 GHz ax ch52, 960 Mbit/s |
 | C AWDL | — | — | — | WiFi (TCP) | ✅ PASSED 2026-12-08: iPhone with no Wi-Fi network connects over awdl0. UDP over AWDL: phone receives datagrams but its replies never reach the Mac (not the firewall — app is permitted) → UDP now skipped on AWDL (TCP, as upstream); root cause open |
-| D switching | | | | | freeze length: |
+| D switching | — | — | — | USB ↔ WiFi·UDP | ✅ PASSED 2026-12-09: 10× each way, switch ~0.1 s, freezes mostly <1 s; once ~5 s (keyframe loss storm after USB→Wi-Fi, open) |
 | E Wi-Fi TCP | | | | | |
 | F touch | | | | | |
 
@@ -95,7 +95,7 @@ Debug knobs: `peerToPeerDisabled` (Mac), `maxPendingEncodes N`, `testPattern -bo
 
 ## ⏰ Remaining iPhone 11 Pro Max tests (as of 2026-12-08)
 - [x] **C. No shared Wi-Fi (AWDL)** — PASSED (over TCP; UDP-over-AWDL bug open) — most important: AWDL is now used only when a device has no Wi-Fi network, so verify it still connects (iPhone: forget the network, keep Wi-Fi on).
-- [ ] **D. Cable switching** — plug/unplug 10×, note freeze length.
+- [x] **D. Cable switching** — PASSED (one ~5 s freeze, keyframe-storm bug open)
 - [ ] **E. UDP vs TCP** (optional now).
 - [ ] **F. Touch** — tap, drag, two-finger scroll.
 Then: iPhone 17 (optional) and ⏰ iPad Air 1.
@@ -116,3 +116,9 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - ✅ 2026-12-09 00:44 Wi-Fi, Safari 60 fps video, Balanced: **59–60 fps steady, 0–1 hitches, 0 stalls, e2e p50 25 / p95 28–32 ms, 0 skips**. The 45–55 fps before was Chrome dropping frames itself (Stats for nerds "Dropped frames" rose on the MacBook screen too). Use Safari for video.
 
 - ⚠️ Gotcha: `xcodebuild test ... CODE_SIGNING_ALLOWED=NO` with the default DerivedData overwrites the signed "Extra Screen Dev.app" with an ad-hoc copy → macOS drops Screen Recording/Accessibility. Run tests with `-derivedDataPath /tmp/es-tests` (or rebuild signed afterwards).
+
+## Test D — cable switching (2026-12-09 01:16–01:20)
+- 10× plug/unplug: switch itself ~0.1 s each way; user: "mostly under 1 s, very smooth"; once ~5 s freeze (USB→Wi-Fi).
+- Cause found: after switching to Wi-Fi, a keyframe at Best (~250 datagrams in one burst) lost packets → phone asked again → storm (24–29 lost, ~400 NACKs, 54–72 Mbit/s spikes). Also a stray old UDP flow asked for keyframes 4×/s for 2 s after switching to USB.
+- ❌ Tried (01:25) and REVERTED (01:33): Mac UDP pacing (24 datagrams/ms) + phone keyframe guards. Loss stayed (~316 NACKs / 24 lost per switch) and the user saw 10 s and ~60 s freezes (Mac log silent 01:28:38–01:29:41). Back to commit 26dcca5 behaviour.
+- Next idea (unverified): loss on big keyframes may be the iPhone not draining its UDP socket fast enough (receive on the same queue as decoding) — measure before fixing. Simplest mitigation: Quality Balanced (smaller keyframes).
