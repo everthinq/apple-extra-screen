@@ -8,14 +8,16 @@
 > - **Wireless video over UDP with resend requests** (OpenDisplay's own tests showed this
 >   halves the worst Wi-Fi freezes). The overlay shows `WiFi·UDP` when it's active; it falls
 >   back to TCP on its own if UDP stops working.
-> - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network.
+> - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network (used only when
+>   needed — it makes router Wi-Fi stutter).
+> - **Smoother on the M1:** the encoder works on 2 frames at once (no skipped frames).
 > - **Cable unchanged** (TCP over USB/Thunderbolt — already the fastest).
 > - Own app names (**"Extra Screen"**, bundle ids `local.extrascreen.*`), so it installs next to
 >   the App Store OpenDisplay; never auto-updates to upstream.
 >
-> **Status (2026-12-08):** built and unit-tested, **not yet tested on devices.** Test order:
-> iPhone 11 Pro Max (iOS 27.2) → maybe iPhone 17 (iOS 27.2) → iPad Air 1 (iOS 12). The sender is
-> the MacBook Air M1.
+> **Status (2026-12-09):** **works on the iPhone 11 Pro Max (iOS 27.2)** — cable 59 fps / ~18 ms,
+> Wi-Fi 57–60 fps / ~25–30 ms, and with no shared Wi-Fi (AWDL). Still to test: cable switching,
+> touch, iPhone 17 (maybe), iPad Air 1 (iOS 12). The sender is the MacBook Air M1.
 >
 > **Start here:** [extra-screen/TESTING.md](extra-screen/TESTING.md) (setup + test checklist) ·
 > [extra-screen/PLAN.md](extra-screen/PLAN.md) (plan, measured limits) ·

@@ -114,3 +114,5 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - 🔧 2026-12-09 00:24 FIX (uncommitted): capture re-attached 3× (3 freezes) after every display start/rotation/quality change — SCK height 620.0000000000001 vs 620.0 compared exactly (CaptureSourceCheck, upstream #391). Now ±0.5 pt; verified 0 re-attaches after restart. Other occasional freezes: cause not found yet (no log events on Mac or phone; network fine at those moments).
 
 - ✅ 2026-12-09 00:44 Wi-Fi, Safari 60 fps video, Balanced: **59–60 fps steady, 0–1 hitches, 0 stalls, e2e p50 25 / p95 28–32 ms, 0 skips**. The 45–55 fps before was Chrome dropping frames itself (Stats for nerds "Dropped frames" rose on the MacBook screen too). Use Safari for video.
+
+- ⚠️ Gotcha: `xcodebuild test ... CODE_SIGNING_ALLOWED=NO` with the default DerivedData overwrites the signed "Extra Screen Dev.app" with an ad-hoc copy → macOS drops Screen Recording/Accessibility. Run tests with `-derivedDataPath /tmp/es-tests` (or rebuild signed afterwards).

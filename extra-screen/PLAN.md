@@ -3,7 +3,7 @@
 Goal: use the iPhone 11 Pro Max, iPad Air 1 or an iMac (or any other Mac) as the MacBook Air M1's second screen, as efficiently as possible; any language/tech allowed. Context and history: HANDOFF.md.
 
 Written 2026-12-08 from 3 research tracks; **re-reviewed 2026-12-08 against OpenDisplay's source and its own measurements** (`research/hevc-m5-2026-09-29`, `research/transport-2026-09-30`) and the iOS 12 client's CI. Sources at the bottom.
-Status (2026-12-08): **first build done** — wireless UDP+NACK path, AWDL discovery, fork identity; all 3 apps compile, tests pass; code-review findings fixed (code: `opendisplay/` = private github.com/everthinq/apple-extra-screen, branch `extra-screen`; agent guide: its AGENTS.md). **Next: device tests — iPhone 11 Pro Max (iOS 27.2) first, then maybe iPhone 17 (iOS 27.2); sender = MacBook Air M1; iPad Air 1 after.** How to test: TESTING.md.
+Status (2026-12-09): **works on the iPhone 11 Pro Max** (cable 59 fps / p95 18–20 ms; router Wi-Fi 57–60 fps / p95 25–32 ms at Quality Balanced; no-shared-Wi-Fi AWDL works over TCP). Device-test fixes pushed: AWDL only where needed (it caused ~100 ms Wi-Fi stalls), 2 encodes in flight on the M1, capture re-attach rounding bug. Code: `opendisplay/` = private github.com/everthinq/apple-extra-screen, branch `extra-screen`; agent guide: its AGENTS.md. **Next:** iPhone tests D/E/F → smooth Wi-Fi at Best (pacing + delay-based bitrate) → UDP over AWDL (replies lost) → iPhone 17 (maybe) → iPad Air 1. Details: TESTING.md.
 
 ## Open questions — answered by the review
 | Question | Answer | Source / confidence |

@@ -7,10 +7,12 @@ iPhone / iPad / any Mac as a second screen for a MacBook Air M1, over cable
 switching. The upstream rules below still apply to code quality, but this fork
 is not shipped to anyone.
 
-**State (2026-12-08):** first build + code-review fixes done, all three apps
-compile, UDP tests pass. **Not yet tested on hardware.** Next: the owner tests
-on an iPhone 11 Pro Max (iOS 27.2) first, then maybe an iPhone 17 (iOS 27.2);
-sender is always the MacBook Air M1 (macOS 27.2); iPad Air 1 (iOS 12) after.
+**State (2026-12-09):** **works on an iPhone 11 Pro Max (iOS 27.2)** from the
+MacBook Air M1 — cable 59 fps / p95 18–20 ms; router Wi-Fi 57–60 fps / p95
+25–32 ms (Quality Balanced); test C (no shared Wi-Fi, AWDL) passes over TCP.
+Fixes from the first device test are in (see invariants). Open: iPhone tests
+D (cable switching), E, F (touch); smooth Wi-Fi at Best/high bitrate (pacing +
+adaptive bitrate); UDP over AWDL (replies lost); iPhone 17 (maybe); iPad Air 1.
 
 **Read before working:** `extra-screen/PLAN.md` (plan, measured facts, phases),
 `extra-screen/TESTING.md` (test order, setup, checklist, results tables),
@@ -32,7 +34,9 @@ in sync when you change them.
 | UDP video wire format, packetizer, reassembler | `Shared/UDPVideo.swift` | header 12 B, datagrams ≤ 1200 B, NACK resends, heartbeat + report, probe with nonce |
 | Sender side | `Mac/MacSender.swift` (search `videoUDP`, `openVideoChannel`, `videoUDPHeartbeat`) | opens UDP only on a **wireless** `.tcp` session when hello offers `videoPort`; falls back to TCP on failure or 1.5 s without reports |
 | Receiver side | `Shared/StreamReceiver.swift` (search `videoListener`, `handleVideoDatagram`, `handleTCPPayload`) | listener on port+2 with `includePeerToPeer`; decoder path switches on keyframes |
-| AWDL discovery | `includePeerToPeer` on the receiver TCP listener, the Mac's `NWBrowser`, and `connectTCP` | devices found with no shared Wi-Fi |
+| AWDL policy | receiver: `StreamReceiver` `peerToPeerWanted` (NWPathMonitor); Mac: `OpenSidecarMacApp` `browser` (never AWDL) + `awdlBrowser` (`awdlWanted`) | see invariants |
+| Encoder slots | `MacSender.maxPendingEncodes` = 2 | M1 HEVC encodes take 10–15 ms |
+| Capture check | `Mac/CaptureSourceCheck.swift` `same(_:_:)` | rects equal within 0.5 pt |
 | Hello field | `Mac/PhoneInfo.swift` → `videoPort` | additive: old receivers (incl. the iOS 12 client) simply stay on TCP |
 | Tests | `MacTests/UDPVideoTests.swift` (14) | incl. an 8%-loss reorder simulation with heartbeats |
 
@@ -49,11 +53,26 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   (`requestKeyframeFast`, ≤ 4/s) instead of being dropped silently.
 - The M1 has one hardware encoder (~340 Mpx/s, estimate): 5K60 is impossible,
   one receiver at 60 fps is safe (PLAN.md, encoder budget).
-- Off switch for A/B tests: `defaults write local.extrascreen.mac.debug udpVideoDisabled -bool YES`.
+- **AWDL only where needed** (measured 2026-12-08: AWDL activity on either
+  device pulls the radio off the router channel → worst 5% of frames ~100 ms
+  instead of ~25 ms). Receiver advertises over AWDL only when it has no Wi-Fi
+  network (listeners restart only when idle). Mac: an AWDL browser runs while
+  idle, when the Mac has no Wi-Fi network, or while a session rides AWDL;
+  otherwise only the AWDL-free browser. Switching swaps which list
+  `discovered` mirrors, so no session sees its service vanish.
+- **No UDP video over AWDL**: the receiver gets the datagrams but its replies
+  (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.
+- **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
+- Debug knobs (`defaults write local.extrascreen.mac.debug …`): `udpVideoDisabled -bool YES`,
+  `peerToPeerDisabled -bool YES`, `maxPendingEncodes -int N`, `testPattern -bool true`
+  (steady 60 fps source — use it to measure smoothness; Chrome/YouTube can drop frames itself).
 
 ## Build and test (Xcode 27.2 on macOS 27)
 ```bash
 ./generate.sh            # XcodeGen; reads DEVELOPMENT_TEAM from .env (gitignored)
+# ⚠️ NEVER build unsigned (CODE_SIGNING_ALLOWED=NO) or run tests without -derivedDataPath ../build/dd:
+# the default DerivedData holds the user's signed "Extra Screen Dev.app"; an unsigned copy there
+# makes macOS drop its Screen Recording + Accessibility permissions (happened 2026-12-09).
 xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'platform=macOS' -derivedDataPath ../build/dd CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecariOS -destination 'generic/platform=iOS' -derivedDataPath ../build/dd CODE_SIGNING_ALLOWED=NO build
 xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMacReceiver -destination 'platform=macOS' -derivedDataPath ../build/dd CODE_SIGNING_ALLOWED=NO build
@@ -64,8 +83,9 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
   `VideoEncoderTests.testFailureLogIsThrottledAndItsRemainderReportedOnInvalidate`,
   `MacSenderEncoderTests.testAnHEVCEncoderFailingThirtyFramesInARowIsGivenUp`).
   Any other failure is ours.
-- No signing identity on the dev Mac until the owner adds an Apple ID; build
-  with `CODE_SIGNING_ALLOWED=NO` to check compilation.
+- The owner's free Personal Team is in `.env`; signed builds go to the default
+  DerivedData and are what the owner runs (permissions are tied to that
+  signature). Install on the iPhone: `xcrun devicectl device install app --device <UDID> <DerivedData>/Debug-iphoneos/OpenSidecariOS.app`.
 - Logs on the Mac: `~/Library/Logs/Extra Screen Dev/opendisplay.log` (grep `video channel`).
 
 ## iPad Air 1 (iOS 12) — separate client
