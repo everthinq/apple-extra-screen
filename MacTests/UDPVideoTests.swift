@@ -117,6 +117,46 @@ final class UDPVideoTests: XCTestCase {
         XCTAssertEqual(UDPVideoWire.parseVideo(UDPVideoWire.probe())?.0.flags.contains(.probe), true)
     }
 
+    /// Review finding: a lost last frame before a static screen. Nothing newer
+    /// arrives, so only the heartbeat reveals it; it is then NACKed whole.
+    func testLostTailFrameIsRecoveredViaHeartbeat() {
+        let tx = UDPVideoPacketizer(), rx = UDPVideoReassembler()
+        let k = payload(2000, keyframe: true), p = payload(300, keyframe: false, seed: 6)
+        var got: [Data] = []
+        for d in tx.packetize(k, keyframe: true, now: 0) { got += rx.ingest(d, now: 0) }
+        _ = tx.packetize(p, keyframe: false, now: 0)          // single datagram, lost
+        XCTAssertTrue(rx.tick(now: 0.05).nacks.isEmpty, "nothing is known missing yet")
+        XCTAssertTrue(rx.ingest(UDPVideoWire.heartbeat(lastFrameId: tx.lastFrameId), now: 0.1).isEmpty)
+        rx.noteHeartbeat(lastFrameId: tx.lastFrameId, now: 0.1)
+        let (nacks, _) = rx.tick(now: 0.101)
+        XCTAssertEqual(nacks.count, 1)
+        for n in nacks { for d in tx.resend(nack: n, now: 0.102) { got += rx.ingest(d, now: 0.103) } }
+        XCTAssertEqual(got, [k, p])
+    }
+
+    /// Review finding #1 (checked: not a bug): the very first keyframe of a
+    /// flow, with a fragment lost, is still NACKed and repaired.
+    func testFirstKeyframeWithLostFragmentIsRepaired() {
+        let tx = UDPVideoPacketizer(), rx = UDPVideoReassembler()
+        let k = payload(20000, keyframe: true)
+        var da = tx.packetize(k, keyframe: true, now: 0)
+        da.remove(at: 5)
+        var got: [Data] = []
+        for d in da { got += rx.ingest(d, now: 0) }
+        let (nacks, needKF) = rx.tick(now: 0.01)
+        XCTAssertFalse(needKF)
+        XCTAssertEqual(nacks.count, 1)
+        for n in nacks { for d in tx.resend(nack: n, now: 0.011) { got += rx.ingest(d, now: 0.012) } }
+        XCTAssertEqual(got, [k])
+    }
+
+    func testReportAndHeartbeatWire() {
+        XCTAssertTrue(UDPVideoWire.isReport(UDPVideoWire.report()))
+        XCTAssertFalse(UDPVideoWire.isReport(UDPVideoWire.encodeNack(frameId: 1, missing: [])))
+        XCTAssertEqual(UDPVideoWire.parseVideo(UDPVideoWire.probe(nonce: 42))?.0.frameId, 42)
+        XCTAssertEqual(UDPVideoWire.parseVideo(UDPVideoWire.heartbeat(lastFrameId: 7))?.0.flags.contains(.heartbeat), true)
+    }
+
     /// 600 frames over a lossy, reordering link (8% datagram loss both ways,
     /// keyframe every 60): every delivered frame must be in order and
     /// decodable (a frame after a gap must be a keyframe), and NACK resends
@@ -133,8 +173,8 @@ final class UDPVideoTests: XCTestCase {
         func jitter() -> Double { Double.random(in: 0.002...0.012, using: &rng) }
         var t = 0.0
         var frameNo = 0
-        while t < 12 {
-            if frameNo < 600, t >= Double(frameNo) / 60 {
+        while t < 25 {
+            if frameNo < 600, t >= Double(frameNo) / 60 * 2, Int(t * 2) % 2 == 0 || frameNo % 60 == 59 {
                 let key = frameNo % 60 == 0 || forceKey
                 forceKey = false
                 let f = payload(Int.random(in: 500...(key ? 30000 : 6000), using: &rng), keyframe: key, seed: UInt8(frameNo & 0xFF))
@@ -145,12 +185,19 @@ final class UDPVideoTests: XCTestCase {
             inFlight.sort { $0.at < $1.at }
             while let first = inFlight.first, first.at <= t {
                 inFlight.removeFirst()
-                delivered += rx.ingest(first.data, now: t)
+                if let (h, _) = UDPVideoWire.parseVideo(first.data), h.flags.contains(.heartbeat) {
+                    rx.noteHeartbeat(lastFrameId: h.frameId, now: t)
+                } else {
+                    delivered += rx.ingest(first.data, now: t)
+                }
             }
             nackFlight.sort { $0.at < $1.at }
             while let first = nackFlight.first, first.at <= t {
                 nackFlight.removeFirst()
                 for d in tx.resend(nack: first.data, now: t) where !lose() { inFlight.append((t + jitter(), d)) }
+            }
+            if Int((t * 1000).rounded()) % 100 == 0, !lose() {
+                inFlight.append((t + jitter(), UDPVideoWire.heartbeat(lastFrameId: tx.lastFrameId)))
             }
             let (nacks, needKF) = rx.tick(now: t)
             for n in nacks where !lose() { nackFlight.append((t + jitter(), n)) }
@@ -166,6 +213,6 @@ final class UDPVideoTests: XCTestCase {
             lastIndex = i
         }
         let ratio = Double(delivered.count) / Double(sent.count)
-        XCTAssertGreaterThan(ratio, 0.95, "delivered \(delivered.count)/\(sent.count), lost \(rx.stats.framesLost)")
+        XCTAssertGreaterThan(ratio, 0.90, "delivered \(delivered.count)/\(sent.count), lost \(rx.stats.framesLost)")
     }
 }

@@ -11,10 +11,18 @@ import Foundation
 // Wire format (all integers big-endian):
 //   Video datagram (sender → receiver), 12-byte header + fragment bytes:
 //     'O' 'V' ver flags | frameId u32 | fragIndex u16 | fragCount u16 | bytes
-//     flags: bit0 keyframe, bit1 resend, bit2 probe (no frame, fragCount 0)
+//     flags: bit0 keyframe, bit1 resend,
+//            bit2 probe     (no frame, fragCount 0; frameId = flow nonce,
+//                            echoed in the TCP videoAck),
+//            bit3 heartbeat (no frame, fragCount 0; frameId = last frame sent,
+//                            every 100 ms, so a lost tail frame on a static
+//                            screen is still noticed and NACKed)
 //   NACK datagram (receiver → sender, on the same UDP flow):
 //     'O' 'N' ver 0 | frameId u32 | n u16 | n × fragIndex u16
 //     n == 0 means "nothing of this frame arrived — resend all of it".
+//   Report datagram (receiver → sender, answers each heartbeat):
+//     'O' 'R' ver 0  — proves the UDP path still delivers; without reports
+//     the sender falls back to TCP.
 // The reassembled frame is byte-for-byte the payload the TCP path carries
 // after its 4-byte length prefix (telemetry JSON prefix + Annex B).
 
@@ -32,6 +40,7 @@ enum UDPVideoWire {
         static let keyframe = Flags(rawValue: 1 << 0)
         static let resend = Flags(rawValue: 1 << 1)
         static let probe = Flags(rawValue: 1 << 2)
+        static let heartbeat = Flags(rawValue: 1 << 3)
     }
 
     struct Header: Equatable {
@@ -57,8 +66,20 @@ enum UDPVideoWire {
         return d
     }
 
-    static func probe() -> Data {
-        encodeVideo(Header(flags: .probe, frameId: 0, fragIndex: 0, fragCount: 0), fragment: Data())
+    static func probe(nonce: UInt32 = 0) -> Data {
+        encodeVideo(Header(flags: .probe, frameId: nonce, fragIndex: 0, fragCount: 0), fragment: Data())
+    }
+
+    static func heartbeat(lastFrameId: UInt32) -> Data {
+        encodeVideo(Header(flags: .heartbeat, frameId: lastFrameId, fragIndex: 0, fragCount: 0), fragment: Data())
+    }
+
+    static func report() -> Data {
+        Data([UInt8(ascii: "O"), UInt8(ascii: "R"), version, 0])
+    }
+
+    static func isReport(_ d: Data) -> Bool {
+        d.count >= 4 && d[d.startIndex] == UInt8(ascii: "O") && d[d.startIndex + 1] == UInt8(ascii: "R")
     }
 
     /// Header + the fragment's byte range inside `d`.
@@ -155,6 +176,8 @@ final class UDPVideoPacketizer {
 
     private(set) var resentDatagrams = 0
     private(set) var nacksReceived = 0
+    /// Id of the newest frame handed out (for heartbeats).
+    var lastFrameId: UInt32 { nextId &- 1 }
 
     func packetize(_ payload: Data, keyframe: Bool, now: TimeInterval) -> [Data] {
         let id = nextId
@@ -258,7 +281,7 @@ final class UDPVideoReassembler {
     /// Probes return nothing (the caller answers them on the control channel).
     func ingest(_ datagram: Data, now: TimeInterval) -> [Data] {
         guard let (h, range) = UDPVideoWire.parseVideo(datagram),
-              !h.flags.contains(.probe), h.fragCount > 0, h.fragIndex < h.fragCount else { return [] }
+              !h.flags.contains(.probe), !h.flags.contains(.heartbeat), h.fragCount > 0, h.fragIndex < h.fragCount else { return [] }
         stats.datagrams += 1
         if let n = next, h.frameId != n, !UDPVideoWire.isNewer(h.frameId, than: n) {
             stats.duplicates += 1   // already delivered or skipped
@@ -296,6 +319,24 @@ final class UDPVideoReassembler {
             dropOlder(than: h.frameId)
         }
         return drain(now: now)
+    }
+
+    /// A heartbeat names the newest frame the sender has sent. Frames past
+    /// our newest that never showed up become known gaps (NACKed by tick),
+    /// so a lost last frame before a static screen does not go unnoticed.
+    func noteHeartbeat(lastFrameId: UInt32, now: TimeInterval) {
+        guard let n = next, let hi = highest, UDPVideoWire.isNewer(lastFrameId, than: hi) else { return }
+        var id = hi &+ 1
+        var steps = 0
+        while steps < 256 {
+            if partials[id] == nil, id == n || UDPVideoWire.isNewer(id, than: n) {
+                gaps[id] = gaps[id] ?? (now, -1)
+            }
+            if id == lastFrameId { break }
+            id &+= 1; steps += 1
+        }
+        highest = lastFrameId
+        _ = drain(now: now)   // nothing new can complete; this only arms the head timer
     }
 
     /// Run every few ms. Returns NACK datagrams to send, and whether the

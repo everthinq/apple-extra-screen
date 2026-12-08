@@ -226,7 +226,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // capture→encode→stream→display latency (~30ms perceived). Instead we
     // hide it from capture and stream its position on the control channel —
     // the phone draws it locally on the ~2ms path the touches use.
-    // Escape hatch: `defaults write com.peetzweg.opensidecar.mac localCursor -bool false`.
+    // Escape hatch: `defaults write local.extrascreen.mac.debug localCursor -bool false` (Release: local.extrascreen.mac).
     private let localCursor = UserDefaults.standard.object(forKey: "localCursor") == nil
         || UserDefaults.standard.bool(forKey: "localCursor")
     // Cursor sampling must not share ScreenCaptureKit's serial callback queue:
@@ -279,6 +279,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoUDP: NWConnection?
     private var videoUDPPort: NWEndpoint.Port?
     private var videoUDPConfirmed = false
+    private var videoProbeNonce: UInt32 = 0
+    private var lastVideoReportAt: TimeInterval = 0
     private let packetizer = UDPVideoPacketizer()
     private var lastCursorSent: (x: Double, y: Double, visible: Bool) = (-1, -1, false)
     private var lastCursorPNGHash = 0
@@ -853,7 +855,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                                receiver: info)
         try ensureActiveDisplay(vd)
 
-        // Debug aid (`defaults write com.peetzweg.opensidecar.mac testPattern -bool true`):
+        // Debug aid (`defaults write local.extrascreen.mac.debug testPattern -bool true`):
         // an animated window on the virtual display generates a constant frame
         // stream so steady-state latency can be measured without user activity.
         if UserDefaults.standard.bool(forKey: "testPattern") {
@@ -2556,13 +2558,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 dropsNetThisWindow = 0
             }
         case "videoAck":
-            // Probe datagrams arrive: move video onto UDP, starting with a
-            // keyframe (the receiver switches paths on keyframes).
-            if videoUDP != nil, !videoUDPConfirmed {
+            // Probe datagrams of THIS flow arrive (nonce matches): move video
+            // onto UDP, starting with a keyframe (the receiver switches paths
+            // on keyframes). Then heartbeat + watch the receiver's reports.
+            if let udp = videoUDP, !videoUDPConfirmed,
+               let nonce = (obj["nonce"] as? NSNumber)?.uint32Value, nonce == videoProbeNonce {
                 videoUDPConfirmed = true
                 packetizer.reset()
                 needsKeyframe = true
+                lastVideoReportAt = ProcessInfo.processInfo.systemUptime
                 Log.info("video channel confirmed — video now over UDP")
+                videoUDPHeartbeat(on: udp)
             }
         case "cursorAck":
             // The receiver saw our first datagram: the side channel delivers,
@@ -3192,22 +3198,25 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         closeVideoChannel()
+        // No requiredInterface: availableInterfaces.first need not be the
+        // interface TCP actually rides (en0 can be listed before awdl0). A
+        // link-local host from the live path carries its own scope (%awdl0),
+        // which keeps the flow on the same link.
         let params = NWParameters.udp
         params.serviceClass = .interactiveVideo
         params.includePeerToPeer = true
-        let iface = path.availableInterfaces.first
-        if let iface { params.requiredInterface = iface }
         let udp = NWConnection(host: host, port: udpPort, using: params)
         videoUDP = udp
         videoUDPPort = udpPort
         videoUDPConfirmed = false
+        videoProbeNonce = UInt32.random(in: 1...UInt32.max)
         let generation = connectionGeneration
-        let ifaceName = iface?.name ?? "?"
         udp.stateUpdateHandler = { [weak self] state in
             guard let self, self.videoUDP === udp else { return }
             switch state {
             case .ready:
-                Log.info("video channel ready: udp \(host):\(udpPort) via \(ifaceName)")
+                let via = udp.currentPath?.availableInterfaces.map(\.name).joined(separator: ",") ?? "?"
+                Log.info("video channel ready: udp \(host):\(udpPort) via \(via)")
                 self.receiveNacks(on: udp)
                 self.sendVideoProbes(on: udp, generation: generation, remaining: 30)
             case .failed(let error):
@@ -3229,7 +3238,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             closeVideoChannel()
             return
         }
-        udp.send(content: UDPVideoWire.probe(), completion: .idempotent)
+        udp.send(content: UDPVideoWire.probe(nonce: videoProbeNonce), completion: .idempotent)
         queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             self?.sendVideoProbes(on: udp, generation: generation, remaining: remaining - 1)
         }
@@ -3242,7 +3251,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 Log.info("video channel receive error: \(error)")
                 return
             }
-            if let data, !data.isEmpty {
+            if let data, UDPVideoWire.isReport(data) {
+                self.lastVideoReportAt = ProcessInfo.processInfo.systemUptime
+            } else if let data, !data.isEmpty {
                 let resend = self.packetizer.resend(nack: data, now: ProcessInfo.processInfo.systemUptime)
                 if !resend.isEmpty {
                     udp.batch {
@@ -3251,6 +3262,24 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
             }
             self.receiveNacks(on: udp)
+        }
+    }
+
+    /// Every 100 ms while video rides UDP: a heartbeat naming the last frame
+    /// (lets the receiver notice a lost tail frame on a static screen), and
+    /// a liveness check — UDP never "fails" by itself, so no report from the
+    /// receiver for 1.5 s means datagrams stopped arriving (Wi-Fi roam, AWDL
+    /// lost): fall back to TCP, which is still up.
+    private func videoUDPHeartbeat(on udp: NWConnection) {
+        guard videoUDP === udp, videoUDPConfirmed else { return }
+        if ProcessInfo.processInfo.systemUptime - lastVideoReportAt > 1.5 {
+            Log.info("video channel: no receiver report for 1.5s — video back on TCP")
+            closeVideoChannel()
+            return
+        }
+        udp.send(content: UDPVideoWire.heartbeat(lastFrameId: packetizer.lastFrameId), completion: .idempotent)
+        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.videoUDPHeartbeat(on: udp)
         }
     }
 

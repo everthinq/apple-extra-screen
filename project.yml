@@ -64,7 +64,9 @@ targets:
         # The appcast feed is hosted on the landing-page site at the custom
         # domain. The release workflow publishes appcast.xml so this URL
         # resolves — see .github/workflows/release.yml.
-        SUFeedURL: https://opendisplay.app/appcast.xml
+        # Fork: no update feed (.invalid never resolves), so even a manual
+        # "Check for Updates" can't install upstream OpenDisplay over this build.
+        SUFeedURL: https://extrascreen.invalid/appcast.xml
         # Public EdDSA key from Sparkle's `generate_keys`. The matching private
         # key lives only as the `SPARKLE_PRIVATE_KEY` GitHub Actions secret
         # (used to sign the appcast in CI) and is never committed. Sparkle
@@ -128,7 +130,8 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         # Own Sparkle feed (separate DMG, same signing key); published by
         # release.yml next to the sender's appcast.
-        SUFeedURL: https://opendisplay.app/appcast-receiver.xml
+        # Fork: no update feed (see the sender target).
+        SUFeedURL: https://extrascreen.invalid/appcast-receiver.xml
         SUPublicEDKey: rYxlIePmwzi2bRo/qIsuY2TqTnQ34li2gQhJpGBiumw=
         # Fork: never auto-update to upstream OpenDisplay (it would replace
         # this build and drop the UDP/AWDL changes).

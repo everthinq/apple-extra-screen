@@ -103,7 +103,9 @@ final class StreamReceiver: ObservableObject {
     private var videoListenerReady = false
     private var videoConnection: NWConnection?
     private var videoPortAnnounced = false
-    private var videoAckSent = false
+    private var lastAckedProbeNonce: UInt32?
+    private var lastVideoDatagramAt = Date.distantPast
+    private var lastUDPFrameAt = Date.distantPast
     private let reassembler = UDPVideoReassembler()
     private var videoTickTimer: DispatchSourceTimer?
     private var lastFastKeyframeRequest = Date.distantPast
@@ -631,6 +633,7 @@ final class StreamReceiver: ObservableObject {
             // fresh ephemeral port and restarts its frame ids).
             self.closeVideoFlow()
             self.videoConnection = conn
+            self.lastVideoDatagramAt = Date()   // the idle check starts from now
             conn.stateUpdateHandler = { [weak self] state in
                 guard let self, self.videoConnection === conn else { return }
                 if case .failed(let error) = state {
@@ -679,7 +682,7 @@ final class StreamReceiver: ObservableObject {
         videoConnection = nil
         videoTickTimer?.cancel()
         videoTickTimer = nil
-        videoAckSent = false
+        lastAckedProbeNonce = nil
         videoOverUDP = false
         reassembler.reset()
     }
@@ -690,6 +693,14 @@ final class StreamReceiver: ObservableObject {
         t.schedule(deadline: .now() + .milliseconds(4), repeating: .milliseconds(4), leeway: .milliseconds(1))
         t.setEventHandler { [weak self] in
             guard let self, let conn = self.videoConnection else { return }
+            // The sender heartbeats every 100 ms while it streams over UDP.
+            // Silence = it closed its flow (fallback, probe timeout): stop
+            // ticking (battery) and stop asking for keyframes.
+            if Date().timeIntervalSince(self.lastVideoDatagramAt) > 2 {
+                Log.info("video channel idle for 2s — closing the UDP flow")
+                self.closeVideoFlow()
+                return
+            }
             let (nacks, needKeyframe) = self.reassembler.tick(now: ProcessInfo.processInfo.systemUptime)
             if !nacks.isEmpty {
                 conn.batch {
@@ -725,23 +736,40 @@ final class StreamReceiver: ObservableObject {
 
     private func handleVideoDatagram(_ data: Data) {
         lastDataReceived = Date()
+        lastVideoDatagramAt = Date()
         bytesThisWindow += data.count
-        if let (h, _) = UDPVideoWire.parseVideo(data), h.flags.contains(.probe) {
-            // UDP .ready on the sender proves only a local route; this ack
-            // over TCP proves datagrams really arrive (like cursorAck).
-            if !videoAckSent {
-                videoAckSent = true
-                Log.info("video channel: receiving datagrams")
-                sendControl(["type": "videoAck"])
+        if let (h, _) = UDPVideoWire.parseVideo(data) {
+            if h.flags.contains(.probe) {
+                // UDP .ready on the sender proves only a local route; this ack
+                // over TCP proves datagrams of THIS flow arrive (the nonce
+                // ties the ack to the probe, so a late ack can't confirm a
+                // newer flow).
+                if lastAckedProbeNonce != h.frameId {
+                    lastAckedProbeNonce = h.frameId
+                    Log.info("video channel: receiving datagrams")
+                    sendControl(["type": "videoAck", "nonce": Int(h.frameId)])
+                }
+                return
             }
-            return
+            if h.flags.contains(.heartbeat) {
+                reassembler.noteHeartbeat(lastFrameId: h.frameId, now: ProcessInfo.processInfo.systemUptime)
+                videoConnection?.send(content: UDPVideoWire.report(), completion: .idempotent)
+                return
+            }
         }
         for frame in reassembler.ingest(data, now: ProcessInfo.processInfo.systemUptime) {
+            lastUDPFrameAt = Date()
             if UDPVideoWire.isKeyframe(frame), !videoOverUDP {
                 videoOverUDP = true
                 Log.info("video now follows the UDP path")
             }
-            if videoOverUDP { handleAnnexB(frame) }
+            if videoOverUDP {
+                handleAnnexB(frame)
+            } else {
+                // A UDP frame we can't use (decoder follows TCP): ask for a
+                // keyframe so the paths line up again instead of freezing.
+                requestKeyframeFast()
+            }
         }
     }
 
@@ -749,7 +777,15 @@ final class StreamReceiver: ObservableObject {
     /// video only while the decoder follows the TCP path (see videoOverUDP).
     private func handleTCPPayload(_ data: Data) {
         if videoOverUDP, data.contains(0x00) {
-            guard UDPVideoWire.isKeyframe(data) else { return }   // stale TCP frame
+            // While UDP frames keep coming, any TCP video is backlog from
+            // before the switch — even a keyframe (following it would drop
+            // the live UDP chain). Only a quiet UDP path means the sender
+            // really fell back to TCP.
+            guard Date().timeIntervalSince(lastUDPFrameAt) > 0.3 else { return }
+            guard UDPVideoWire.isKeyframe(data) else {
+                requestKeyframeFast()   // fell back mid-GOP: get a TCP keyframe
+                return
+            }
             videoOverUDP = false
             Log.info("video back on the TCP path (sender fell back)")
         }

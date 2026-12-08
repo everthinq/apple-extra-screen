@@ -35,7 +35,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<false/>
 	<key>SUFeedURL</key>
-	<string>https://opendisplay.app/appcast-receiver.xml</string>
+	<string>https://extrascreen.invalid/appcast-receiver.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>rYxlIePmwzi2bRo/qIsuY2TqTnQ34li2gQhJpGBiumw=</string>
 </dict>
