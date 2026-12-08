@@ -230,13 +230,22 @@ final class SenderController: ObservableObject {
     var running: Bool { !sessions.isEmpty }
 
     private var browser: NWBrowser?
-    // AWDL only when this Mac is not on a Wi-Fi network (Apple extra screen
-    // app fork). Measured 2026-12-08: while browsing over AWDL, the radio kept
-    // leaving the router's channel and the worst 5% of frames took ~100 ms
-    // instead of ~30 ms (with the receiver's AWDL off too).
-    private var wantPeerToPeer = true
-    private var browsingPeerToPeer = true
+    // AWDL discovery (Apple extra screen app fork). Two browsers: `browser`
+    // never uses AWDL and always runs; `awdlBrowser` adds AWDL and runs only
+    // while it can't hurt or is needed. Measured 2026-12-08: AWDL activity
+    // pulls the radio off the router's channel — worst 5% of frames ~100 ms
+    // instead of ~25 ms. So it stops once every session is on the router's
+    // Wi-Fi or the cable, and keeps running when idle (to find a phone with
+    // no Wi-Fi network), when this Mac has no Wi-Fi network, or while a
+    // session rides AWDL. Switching only swaps which list `discovered`
+    // mirrors; the always-on list is complete, so no session sees its
+    // service vanish.
+    private var awdlBrowser: NWBrowser?
+    private var infraResults: [NWBrowser.Result] = []
+    private var awdlResults: [NWBrowser.Result] = []
+    private var macOnWiFi = false
     private var pathMonitor: NWPathMonitor?
+    private var awdlTimer: Timer?
     /// Local Network access is off for this app. macOS has no API to ask,
     /// but a browse it blocks waits with a policy-denied error.
     @Published private(set) var localNetworkDenied = false
@@ -314,14 +323,17 @@ final class SenderController: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             let onWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi)
             Task { @MainActor in
-                guard let self, self.wantPeerToPeer == onWiFi else { return }
-                self.wantPeerToPeer = !onWiFi
-                Log.info("AWDL discovery \(onWiFi ? "off (on a Wi-Fi network)" : "on (no Wi-Fi network)")")
-                self.applyPeerToPeerWhenIdle()
+                guard let self else { return }
+                self.macOnWiFi = onWiFi
+                self.updateAWDLBrowsing()
             }
         }
         monitor.start(queue: .main)
         pathMonitor = monitor
+        awdlTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.updateAWDLBrowsing() }
+        }
+        updateAWDLBrowsing()
         usbWatcher = UsbmuxDeviceWatcher { [weak self] devices in
             self?.usbmuxDevices = devices
             self?.wiredDevicesChanged()
@@ -337,34 +349,68 @@ final class SenderController: ObservableObject {
         }
     }
 
-    /// Restart discovery with the new AWDL choice, but not under a live
-    /// session: a fresh browser's first results can be partial, and a
-    /// session whose service seems to vanish is ended.
-    private func applyPeerToPeerWhenIdle() {
-        guard browsingPeerToPeer != effectivePeerToPeer else { return }
-        guard !running else {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                self?.applyPeerToPeerWhenIdle()
-            }
-            return
+    private var awdlWanted: Bool {
+        if UserDefaults.standard.bool(forKey: "peerToPeerDisabled") { return false }
+        if !macOnWiFi || sessions.isEmpty { return true }
+        // A session the AWDL-free browser can't see rides AWDL: keep it.
+        return sessions.contains { session in
+            !session.onUSB && (session.sender.pathUsesAWDL
+                || wifiService(for: session, in: infraResults) == nil)
         }
-        browser?.cancel()
-        startBrowsing()
     }
 
-    /// Debug override: defaults write local.extrascreen.mac.debug peerToPeerDisabled -bool YES
-    private var effectivePeerToPeer: Bool {
-        wantPeerToPeer && !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
+    private func updateAWDLBrowsing() {
+        let wanted = awdlWanted
+        guard wanted != (awdlBrowser != nil) else { return }
+        if wanted {
+            let params = NWParameters.tcp
+            params.includePeerToPeer = true
+            let awdl = NWBrowser(for: .bonjourWithTXTRecord(type: "_opensidecar._tcp", domain: nil), using: params)
+            awdl.stateUpdateHandler = { [weak self, weak awdl] state in
+                guard case .failed = state else { return }
+                DispatchQueue.main.async {
+                    guard let self, let awdl, self.awdlBrowser === awdl else { return }
+                    self.stopAWDLBrowser()   // the timer starts a fresh one
+                }
+            }
+            awdl.browseResultsChangedHandler = { [weak self, weak awdl] results, _ in
+                DispatchQueue.main.async {
+                    guard let self, let awdl, self.awdlBrowser === awdl else { return }
+                    self.awdlResults = Array(results)
+                    self.browseResultsChanged()
+                }
+            }
+            awdl.start(queue: .main)
+            awdlBrowser = awdl
+            Log.info("AWDL discovery on")
+        } else {
+            stopAWDLBrowser()
+            Log.info("AWDL discovery off (every session on the router's Wi-Fi or the cable)")
+            browseResultsChanged()
+        }
+    }
+
+    private func stopAWDLBrowser() {
+        awdlBrowser?.cancel()
+        awdlBrowser = nil
+        awdlResults = []
+    }
+
+    /// The AWDL browser sees every interface (a superset) once it has
+    /// results; until then, and without it, the always-on list.
+    private func browseResultsChanged() {
+        discovered = awdlBrowser != nil && !awdlResults.isEmpty ? awdlResults : infraResults
+        logDiscoveredReceivers()
+        endSessionsWhoseServiceVanished()
+        autoConnect()
+        connectNewlyCabled()
     }
 
     private func startBrowsing() {
         // TXT records carry the receiver's install id (new receivers).
-        // includePeerToPeer (Apple extra screen app fork): also discover
-        // receivers over AWDL, with no shared Wi-Fi network.
+        // This browser never uses AWDL; see awdlBrowser.
         let browseParams = NWParameters.tcp
-        browsingPeerToPeer = effectivePeerToPeer
-        browseParams.includePeerToPeer = browsingPeerToPeer
+        browseParams.includePeerToPeer = false
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_opensidecar._tcp", domain: nil), using: browseParams)
         browser.stateUpdateHandler = { [weak self, weak browser] state in
             DispatchQueue.main.async {
@@ -372,14 +418,11 @@ final class SenderController: ObservableObject {
                 self.browserStateChanged(state)
             }
         }
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                self.discovered = Array(results)
-                self.logDiscoveredReceivers()
-                self.endSessionsWhoseServiceVanished()
-                self.autoConnect()
-                self.connectNewlyCabled()
+                guard let self, let browser, self.browser === browser else { return }
+                self.infraResults = Array(results)
+                self.browseResultsChanged()
             }
         }
         browser.start(queue: .main)
@@ -650,7 +693,11 @@ final class SenderController: ObservableObject {
 
     /// The discovered WiFi service belonging to this session's device.
     private func wifiService(for session: DeviceSession) -> NWBrowser.Result? {
-        discovered.first { result in
+        wifiService(for: session, in: discovered)
+    }
+
+    private func wifiService(for session: DeviceSession, in results: [NWBrowser.Result]) -> NWBrowser.Result? {
+        results.first { result in
             if let id = txtID(of: result), let deviceID = session.deviceID {
                 return id == deviceID
             }

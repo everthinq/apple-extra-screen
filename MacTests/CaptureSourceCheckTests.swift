@@ -41,4 +41,13 @@ final class CaptureSourceCheckTests: XCTestCase {
         XCTAssertFalse(check.frame(screenRect: .zero, expected: iMac, now: t0))
         XCTAssertFalse(check.frame(screenRect: .zero, expected: iMac, now: t0 + 5))
     }
+
+    func testFloatingPointNoiseIsNotAMismatch() {
+        var check = CaptureSourceCheck()
+        let expected = CGRect(x: -1344, y: 0, width: 1344, height: 620)
+        let noisy = CGRect(x: -1344, y: 0, width: 1344, height: 620.0000000000001)
+        let t0 = Date()
+        XCTAssertFalse(check.frame(screenRect: noisy, expected: expected, now: t0))
+        XCTAssertFalse(check.frame(screenRect: noisy, expected: expected, now: t0.addingTimeInterval(5)))
+    }
 }

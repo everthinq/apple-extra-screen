@@ -19,7 +19,7 @@ struct CaptureSourceCheck {
     /// delivering some other rect for longer than `tolerance`; the caller
     /// then re-attaches capture and should start a fresh check.
     mutating func frame(screenRect: CGRect, expected: CGRect, now: Date = Date()) -> Bool {
-        guard !screenRect.isEmpty, !expected.isEmpty, screenRect != expected else {
+        guard !screenRect.isEmpty, !expected.isEmpty, !Self.same(screenRect, expected) else {
             mismatchSince = nil
             return false
         }
@@ -30,5 +30,15 @@ struct CaptureSourceCheck {
         guard now.timeIntervalSince(since) >= Self.tolerance else { return false }
         mismatchSince = nil
         return true
+    }
+
+    /// Equal up to floating-point noise. Measured 2026-12-08 (MacBook Air M1,
+    /// iPhone receiver): SCK reported height 620.0000000000001 for a 620.0
+    /// display, so an exact compare re-attached capture 3 times (3 freezes)
+    /// after every display start, rotation or quality change. A real wrong
+    /// display differs by whole points, far beyond half a point.
+    static func same(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5
+            && abs(a.width - b.width) < 0.5 && abs(a.height - b.height) < 0.5
     }
 }

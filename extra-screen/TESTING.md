@@ -54,7 +54,7 @@ If something looks wrong, send me the Mac log: `~/Library/Logs/Extra Screen Dev/
 |---|---|---|---|---|---|
 | A cable | 40 (mac cap 52, mostly static screen) | 16 / 18 | 31 (cumulative) | USB | 0 stalls, rtt 7 ms, encode 12 ms, 2 Mbit/s, 1240×2688 HEVC; landscape works (Orientation Lock was on) |
 | B Wi-Fi UDP | ~27 (YouTube is ~30 fps) | 25 / **47** (was ~100 before fix) | ~20–28 per 5 s | WiFi·UDP HEVC | 0 loss. FIX: phone advertised over AWDL → radio hopped off the router channel → p95 ~100 ms. Now AWDL only when the phone has no Wi-Fi network (StreamReceiver path monitor). Router: 5 GHz ax ch52, 960 Mbit/s |
-| C AWDL | | | | | |
+| C AWDL | — | — | — | WiFi (TCP) | ✅ PASSED 2026-12-08: iPhone with no Wi-Fi network connects over awdl0. UDP over AWDL: phone receives datagrams but its replies never reach the Mac (not the firewall — app is permitted) → UDP now skipped on AWDL (TCP, as upstream); root cause open |
 | D switching | | | | | freeze length: |
 | E Wi-Fi TCP | | | | | |
 | F touch | | | | | |
@@ -94,8 +94,23 @@ Same table as above.
 Debug knobs: `peerToPeerDisabled` (Mac), `maxPendingEncodes N`, `testPattern -bool true` (all `local.extrascreen.mac.debug`).
 
 ## ⏰ Remaining iPhone 11 Pro Max tests (as of 2026-12-08)
-- [ ] **C. No shared Wi-Fi (AWDL)** — most important: AWDL is now used only when a device has no Wi-Fi network, so verify it still connects (iPhone: forget the network, keep Wi-Fi on).
+- [x] **C. No shared Wi-Fi (AWDL)** — PASSED (over TCP; UDP-over-AWDL bug open) — most important: AWDL is now used only when a device has no Wi-Fi network, so verify it still connects (iPhone: forget the network, keep Wi-Fi on).
 - [ ] **D. Cable switching** — plug/unplug 10×, note freeze length.
 - [ ] **E. UDP vs TCP** (optional now).
 - [ ] **F. Touch** — tap, drag, two-finger scroll.
 Then: iPhone 17 (optional) and ⏰ iPad Air 1.
+
+## ⏰ Next (2026-12-08 late): Wi-Fi burst test — after the cable fix
+Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL already off). Test with: Mac AirDrop **No One** + Handoff off + AirPlay Receiver off; iPhone AirDrop **Receiving Off** + Handoff off → 1 min 60 fps video → compare.
+
+- ✅ 2026-12-08 23:39 cable re-test (60 fps video, Balanced): 59 fps, e2e p50 17 / p95 18–20 ms, 0 stalls, 0 encoder skips, hitches 2–4 per 5 s. Cable needed a firm replug (no USB data before).
+
+## Wi-Fi burst test result (2026-12-09 00:18)
+- AirDrop/Handoff/AirPlay off: **no help** (Best, 10–17 Mbit/s video: p95 ~110 ms, 5–8 stalls / 5 s, 0 loss).
+- Balanced (10 Mbit/s cap): p95 21–28 ms, 0 stalls, 57–60 fps (one 130 ms blip). But this run's bitrate was low (0.7–1.7 Mbit/s), so not a clean A/B.
+- Hypothesis: big frame bursts at high bitrate queue on Wi-Fi. ⏰ NEXT: clean A/B at equal content, then pacing (spread a frame's datagrams) + delay-based adaptive bitrate (PLAN.md).
+- Uncommitted: test-C discovery fix (two browsers) + TCP on AWDL.
+
+- 🔧 2026-12-09 00:24 FIX (uncommitted): capture re-attached 3× (3 freezes) after every display start/rotation/quality change — SCK height 620.0000000000001 vs 620.0 compared exactly (CaptureSourceCheck, upstream #391). Now ±0.5 pt; verified 0 re-attaches after restart. Other occasional freezes: cause not found yet (no log events on Mac or phone; network fine at those moments).
+
+- ✅ 2026-12-09 00:44 Wi-Fi, Safari 60 fps video, Balanced: **59–60 fps steady, 0–1 hitches, 0 stalls, e2e p50 25 / p95 28–32 ms, 0 skips**. The 45–55 fps before was Chrome dropping frames itself (Stats for nerds "Dropped frames" rose on the MacBook screen too). Use Safari for video.

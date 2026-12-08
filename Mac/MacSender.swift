@@ -263,6 +263,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // is already as good as a probe could find — re-probing there would
     // migrate in a circle.
     private var currentPathUsesWiFi = false
+    /// The control connection rides AWDL (Apple extra screen app fork). Written
+    /// on `queue`, read from the main actor to decide AWDL discovery; a stale
+    /// read only delays that decision by one 2 s tick.
+    private(set) var pathUsesAWDL = false
     // Set while the live session rides the direct cable link (USB-C /
     // Thunderbolt host-to-host to a Mac receiver, link-local addressed).
     // Losing that link is treated as intent — see linkDied(). A merely-
@@ -1772,6 +1776,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 && !path.usesInterfaceType(.cellular)
             currentPathUsesWiFi = path.usesInterfaceType(.wifi)
             let names = path.availableInterfaces.map(\.name).joined(separator: ",")
+            pathUsesAWDL = path.availableInterfaces.first?.name.hasPrefix("awdl") == true
             Log.info("connection path to \(endpointName): \(names) wired=\(wired) direct=\(currentPathDirectLink)")
             // A Bonjour dial that lands on loopback went to a proxy on this
             // Mac, not to the device (only a receiver on this same Mac, a
@@ -3186,6 +3191,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
               case .tcp = transport, let conn = connection, connectionReady,
               let path = conn.currentPath, !path.usesInterfaceType(.wiredEthernet),
               !currentPathDirectLink,
+              // Not over AWDL (2026-12-08): the receiver gets the datagrams but
+              // its replies (reports, NACKs) never reach this Mac, so UDP falls
+              // back after 1.5 s every time. TCP, as upstream, until solved.
+              path.availableInterfaces.first?.name.hasPrefix("awdl") != true,
               port > 0, port <= Int(UInt16.max),
               let udpPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             closeVideoChannel()
