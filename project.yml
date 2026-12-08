@@ -71,12 +71,14 @@ targets:
         # verifies update signatures against this public key before installing.
         SUPublicEDKey: rYxlIePmwzi2bRo/qIsuY2TqTnQ34li2gQhJpGBiumw=
         # Check for updates automatically in the background on a schedule.
-        SUEnableAutomaticChecks: true
+        # Fork: never auto-update to upstream OpenDisplay (it would replace
+        # this build and drop the UDP/AWDL changes).
+        SUEnableAutomaticChecks: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.mac
-        PRODUCT_NAME: OpenDisplay
-        BUNDLE_DISPLAY_NAME: OpenDisplay
+        PRODUCT_BUNDLE_IDENTIFIER: local.extrascreen.mac
+        PRODUCT_NAME: Extra Screen
+        BUNDLE_DISPLAY_NAME: Extra Screen
         SWIFT_OBJC_BRIDGING_HEADER: Mac/OpenSidecarMac-Bridging-Header.h
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_ENTITLEMENTS: Mac/OpenSidecarMac.entitlements
@@ -90,9 +92,9 @@ targets:
         # lists show, so the Debug build must override it to appear as its
         # own row instead of a second, indistinguishable "OpenDisplay".
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.mac.debug
-          PRODUCT_NAME: OpenDisplay Dev
-          BUNDLE_DISPLAY_NAME: OpenDisplay Dev
+          PRODUCT_BUNDLE_IDENTIFIER: local.extrascreen.mac.debug
+          PRODUCT_NAME: Extra Screen Dev
+          BUNDLE_DISPLAY_NAME: Extra Screen Dev
           # Colour-inverted icon so the dev build is obvious in the Dock,
           # cmd-tab and permission lists.
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
@@ -128,12 +130,14 @@ targets:
         # release.yml next to the sender's appcast.
         SUFeedURL: https://opendisplay.app/appcast-receiver.xml
         SUPublicEDKey: rYxlIePmwzi2bRo/qIsuY2TqTnQ34li2gQhJpGBiumw=
-        SUEnableAutomaticChecks: true
+        # Fork: never auto-update to upstream OpenDisplay (it would replace
+        # this build and drop the UDP/AWDL changes).
+        SUEnableAutomaticChecks: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.mac.receiver
-        PRODUCT_NAME: OpenDisplay Receiver
-        BUNDLE_DISPLAY_NAME: OpenDisplay Receiver
+        PRODUCT_BUNDLE_IDENTIFIER: local.extrascreen.mac.receiver
+        PRODUCT_NAME: Extra Screen Receiver
+        BUNDLE_DISPLAY_NAME: Extra Screen Receiver
         # Log.swift's file locking helpers live in the C bridging header.
         SWIFT_OBJC_BRIDGING_HEADER: Mac/OpenSidecarMac-Bridging-Header.h
         ENABLE_HARDENED_RUNTIME: YES
@@ -141,9 +145,9 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.mac.receiver.debug
-          PRODUCT_NAME: OpenDisplay Receiver Dev
-          BUNDLE_DISPLAY_NAME: OpenDisplay Receiver Dev
+          PRODUCT_BUNDLE_IDENTIFIER: local.extrascreen.mac.receiver.debug
+          PRODUCT_NAME: Extra Screen Receiver Dev
+          BUNDLE_DISPLAY_NAME: Extra Screen Receiver Dev
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
   OpenSidecarMacTests:
     type: bundle.unit-test
@@ -151,6 +155,7 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - MacTests
+      - Shared/UDPVideo.swift
       - Mac/DisplayArrangement.swift
       - Mac/OriginRestore.swift
       - Mac/StreamConfiguration.swift
@@ -197,7 +202,7 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
-        CFBundleDisplayName: OpenDisplay
+        CFBundleDisplayName: Extra Screen
         CFBundleIconName: AppIcon
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
@@ -216,6 +221,6 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.peetzweg.opensidecar.ios
+        PRODUCT_BUNDLE_IDENTIFIER: local.extrascreen.ios
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

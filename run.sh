@@ -5,7 +5,7 @@
 set -e
 cd "$(dirname "$0")"
 
-APP="build/Build/Products/Debug/OpenDisplay Dev.app"
+APP="build/Build/Products/Debug/Extra Screen Dev.app"
 if [[ ! -d "$APP" ]]; then
   echo "Mac app not built — run: xcodegen generate && xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -configuration Debug -derivedDataPath build build"
   exit 1
@@ -16,7 +16,7 @@ fi
 # makes macOS forget Screen Recording after every rebuild. Give the Debug app
 # one stable requirement based on its already-distinct bundle identifier.
 # A real development signature is left untouched.
-STABLE_REQUIREMENT='designated => identifier "com.peetzweg.opensidecar.mac.debug"'
+STABLE_REQUIREMENT='designated => identifier "local.extrascreen.mac.debug"'
 if codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc' \
     && ! codesign -d -r- "$APP" 2>&1 | grep -Fq "$STABLE_REQUIREMENT"; then
   codesign --force --sign - \
@@ -27,4 +27,4 @@ if codesign -dv "$APP" 2>&1 | grep -q 'Signature=adhoc' \
 fi
 
 open "$APP"
-echo "OpenDisplay Dev running — logs at ~/Library/Logs/OpenDisplay Dev/opendisplay.log."
+echo "Extra Screen Dev running — logs at ~/Library/Logs/Extra Screen Dev/opendisplay.log."

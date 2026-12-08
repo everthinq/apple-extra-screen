@@ -268,6 +268,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // the session decides to redial (scheduleReconnect/switchTransport):
     // dial-phase failures take the grace/refusal rules, never this exit.
     private var currentPathDirectLink = false
+    // UDP video channel (Apple extra screen app fork, Shared/UDPVideo.swift).
+    // Wireless links only (router Wi-Fi or AWDL): on a cable TCP measured
+    // best and usbmuxd carries no UDP. Opened when hello offers videoPort;
+    // video moves onto it only after the receiver acks a probe datagram,
+    // and falls back to TCP (with a keyframe) when the flow fails.
+    // Everything here lives on `queue`. Off switch:
+    //   defaults write local.extrascreen.mac.debug udpVideoDisabled -bool YES
+    //   (Release build: local.extrascreen.mac)
+    private var videoUDP: NWConnection?
+    private var videoUDPPort: NWEndpoint.Port?
+    private var videoUDPConfirmed = false
+    private let packetizer = UDPVideoPacketizer()
     private var lastCursorSent: (x: Double, y: Double, visible: Bool) = (-1, -1, false)
     private var lastCursorPNGHash = 0
     // Cursor side channel (UDP, WiFi only): positions queue behind video
@@ -1407,6 +1419,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // them.
         queue.async { [weak self] in
             self?.closeCursorChannel()
+            self?.closeVideoChannel()
             self?.stopUpgradeProbing()
             self?.captureRecoveryWork?.cancel()
             self?.captureRecoveryWork = nil
@@ -1451,6 +1464,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.connection?.cancel()
             self.connection = nil
             self.closeCursorChannel()
+            self.closeVideoChannel()
             self.stopUpgradeProbing()
             self.pendingSends = 0
             self.encoder?.forgetInFlight()
@@ -1922,6 +1936,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         stopUpgradeProbing()
         dialGeneration += 1   // a redial in flight must not clobber this
         closeCursorChannel()  // rebuilt from the next hello on the new path
+        closeVideoChannel()
         // Close the video gate before publishing the new socket. Encoded
         // callbacks deliver on `queue` and carry the old connection generation,
         // so anything already in flight is either sent on WiFi before this
@@ -1999,6 +2014,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // the dial: it connects to the proxy on loopback, the proxy can't
         // reach the device, and the session resets every few seconds.
         params.preferNoProxies = true
+        // AWDL (Apple extra screen app fork): a Bonjour result seen only over
+        // the peer-to-peer link must be dialable over it too.
+        params.includePeerToPeer = true
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -2170,6 +2188,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         connection?.cancel()
         connection = nil
         closeCursorChannel()   // rebuilt from the next hello
+        closeVideoChannel()
         pendingSends = 0
         encoder?.forgetInFlight()
         queue.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -2536,6 +2555,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 dropsEncThisWindow = 0
                 dropsNetThisWindow = 0
             }
+        case "videoAck":
+            // Probe datagrams arrive: move video onto UDP, starting with a
+            // keyframe (the receiver switches paths on keyframes).
+            if videoUDP != nil, !videoUDPConfirmed {
+                videoUDPConfirmed = true
+                packetizer.reset()
+                needsKeyframe = true
+                Log.info("video channel confirmed — video now over UDP")
+            }
         case "cursorAck":
             // The receiver saw our first datagram: the side channel delivers,
             // stop mirroring positions onto TCP (PROTOCOL.md 6.3).
@@ -2559,6 +2587,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     openCursorChannel(port: port)
                 } else {
                     closeCursorChannel()
+                }
+                if let port = info.videoPort {
+                    openVideoChannel(port: port)
+                } else {
+                    closeVideoChannel()
                 }
                 let addrs = info.addrs ?? []
                 if addrs != peerAddrs {
@@ -3089,6 +3122,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             needsKeyframe = true   // the frame after the confirming hello must be an IDR
             return
         }
+        if videoUDPConfirmed, let udp = videoUDP {
+            sendVideoOverUDP(payload, on: udp)
+            return
+        }
         var header = UInt32(payload.count).bigEndian
         var frame = Data(bytes: &header, count: 4)
         frame.append(payload)
@@ -3100,18 +3137,132 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 Log.info("send error: \(error)")
                 return
             }
-            self.framesSent += 1
-            self.bytesSent += frame.count
-            // Report stats roughly once a second.
-            let elapsed = Date().timeIntervalSince(self.statsWindowStart)
-            if elapsed >= 1.0 {
-                let mbps = Double(self.bytesSent) * 8 / elapsed / 1_000_000
-                let frames = self.framesSent
-                self.bytesSent = 0
-                self.statsWindowStart = Date()
-                Task { @MainActor in self.onStats?(frames, mbps) }
-            }
+            self.recordSent(bytes: frame.count)
         })
+    }
+
+    private func recordSent(bytes: Int) {
+        framesSent += 1
+        bytesSent += bytes
+        // Report stats roughly once a second.
+        let elapsed = Date().timeIntervalSince(statsWindowStart)
+        if elapsed >= 1.0 {
+            let mbps = Double(bytesSent) * 8 / elapsed / 1_000_000
+            let frames = framesSent
+            bytesSent = 0
+            statsWindowStart = Date()
+            Task { @MainActor in self.onStats?(frames, mbps) }
+        }
+    }
+
+    // MARK: - UDP video channel (wireless only)
+
+    private func sendVideoOverUDP(_ payload: Data, on udp: NWConnection) {
+        let datagrams = packetizer.packetize(payload, keyframe: UDPVideoWire.isKeyframe(payload),
+                                             now: ProcessInfo.processInfo.systemUptime)
+        let bytes = datagrams.reduce(0) { $0 + $1.count }
+        udp.batch {
+            for d in datagrams { udp.send(content: d, completion: .idempotent) }
+        }
+        recordSent(bytes: bytes)
+    }
+
+    /// Dial the receiver's UDP video port (on `queue`). Only for a wireless
+    /// TCP session; the host and interface are the ones the live TCP
+    /// connection reached, so an AWDL session stays on awdl0.
+    private func openVideoChannel(port: Int) {
+        guard !UserDefaults.standard.bool(forKey: "udpVideoDisabled"),
+              case .tcp = transport, let conn = connection, connectionReady,
+              let path = conn.currentPath, !path.usesInterfaceType(.wiredEthernet),
+              !currentPathDirectLink,
+              port > 0, port <= Int(UInt16.max),
+              let udpPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            closeVideoChannel()
+            return
+        }
+        if let existing = videoUDP, videoUDPPort == udpPort {
+            switch existing.state {
+            case .failed, .cancelled: break
+            default: return   // rotation re-hello: keep the flow
+            }
+        }
+        guard case .hostPort(let host, _)? = path.remoteEndpoint else {
+            Log.info("video channel: no remote host for \(endpointName), video stays on TCP")
+            closeVideoChannel()
+            return
+        }
+        closeVideoChannel()
+        let params = NWParameters.udp
+        params.serviceClass = .interactiveVideo
+        params.includePeerToPeer = true
+        let iface = path.availableInterfaces.first
+        if let iface { params.requiredInterface = iface }
+        let udp = NWConnection(host: host, port: udpPort, using: params)
+        videoUDP = udp
+        videoUDPPort = udpPort
+        videoUDPConfirmed = false
+        let generation = connectionGeneration
+        let ifaceName = iface?.name ?? "?"
+        udp.stateUpdateHandler = { [weak self] state in
+            guard let self, self.videoUDP === udp else { return }
+            switch state {
+            case .ready:
+                Log.info("video channel ready: udp \(host):\(udpPort) via \(ifaceName)")
+                self.receiveNacks(on: udp)
+                self.sendVideoProbes(on: udp, generation: generation, remaining: 30)
+            case .failed(let error):
+                Log.info("video channel failed: \(error), video back on TCP")
+                self.closeVideoChannel()
+            default:
+                break
+            }
+        }
+        udp.start(queue: queue)
+    }
+
+    /// Probe every 100 ms until the receiver acks (videoAck over TCP);
+    /// no ack within 3 s = nobody listening, stay on TCP.
+    private func sendVideoProbes(on udp: NWConnection, generation: UInt64, remaining: Int) {
+        guard videoUDP === udp, connectionGeneration == generation, !videoUDPConfirmed else { return }
+        guard remaining > 0 else {
+            Log.info("video channel: no ack after 3s — staying on TCP")
+            closeVideoChannel()
+            return
+        }
+        udp.send(content: UDPVideoWire.probe(), completion: .idempotent)
+        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.sendVideoProbes(on: udp, generation: generation, remaining: remaining - 1)
+        }
+    }
+
+    private func receiveNacks(on udp: NWConnection) {
+        udp.receiveMessage { [weak self] data, _, _, error in
+            guard let self, self.videoUDP === udp else { return }
+            if let error {
+                Log.info("video channel receive error: \(error)")
+                return
+            }
+            if let data, !data.isEmpty {
+                let resend = self.packetizer.resend(nack: data, now: ProcessInfo.processInfo.systemUptime)
+                if !resend.isEmpty {
+                    udp.batch {
+                        for d in resend { udp.send(content: d, completion: .idempotent) }
+                    }
+                }
+            }
+            self.receiveNacks(on: udp)
+        }
+    }
+
+    private func closeVideoChannel() {
+        let wasConfirmed = videoUDPConfirmed
+        videoUDP?.cancel()
+        videoUDP = nil
+        videoUDPPort = nil
+        videoUDPConfirmed = false
+        packetizer.reset()
+        // The receiver follows TCP again from the next keyframe.
+        if wasConfirmed { needsKeyframe = true }
     }
 
     // MARK: - Helpers

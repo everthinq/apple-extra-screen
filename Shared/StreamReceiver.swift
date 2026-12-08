@@ -92,6 +92,26 @@ final class StreamReceiver: ObservableObject {
     private var cursorListenerReady = false
     private var cursorConnection: NWConnection?
     private var cursorPortAnnounced = false
+    // UDP video channel (Apple extra screen app fork, Shared/UDPVideo.swift):
+    // port+2, offered in hello as videoPort. The sender uses it on wireless
+    // links only (Wi-Fi or AWDL); a cable keeps TCP, which measured best.
+    // Which path the decoder follows switches on keyframes: a UDP keyframe
+    // moves it to UDP, a TCP keyframe (sender fell back) moves it back, and
+    // non-key frames from the other path are dropped (they belong to a
+    // reference chain the decoder no longer follows).
+    private var videoListener: NWListener?
+    private var videoListenerReady = false
+    private var videoConnection: NWConnection?
+    private var videoPortAnnounced = false
+    private var videoAckSent = false
+    private let reassembler = UDPVideoReassembler()
+    private var videoTickTimer: DispatchSourceTimer?
+    private var lastFastKeyframeRequest = Date.distantPast
+    private var videoOverUDP = false
+    private var udpLostThisWindow = 0
+    private var udpNacksThisWindow = 0
+    private var lastUDPStats = UDPVideoReassembler.Stats()
+    private var videoPort: UInt16 { port &+ 2 }
     // Newcomer connections still proving themselves against a live session
     // (see the listener). Tracked so stop() and adoption can cancel them —
     // an untracked silent socket would sit parked forever and could even
@@ -455,6 +475,7 @@ final class StreamReceiver: ObservableObject {
                 self.listener = nil
                 self.listenerHealthy = false
                 self.stopCursorListener()
+                self.stopVideoListener()
                 self.setConnected(false)
                 self.setStatus(status)
                 completion?()
@@ -588,6 +609,153 @@ final class StreamReceiver: ObservableObject {
         applyCursor(obj)
     }
 
+    // MARK: - UDP video channel
+
+    private func startVideoListener() {
+        stopVideoListener()
+        let params = NWParameters.udp
+        params.allowLocalEndpointReuse = true
+        params.includePeerToPeer = true   // AWDL: works with no shared Wi-Fi network
+        params.serviceClass = .interactiveVideo
+        let udp: NWListener
+        do {
+            udp = try NWListener(using: params, on: NWEndpoint.Port(rawValue: videoPort)!)
+        } catch {
+            Log.info("video listener failed on udp :\(videoPort): \(error) (video stays on TCP)")
+            return
+        }
+        videoListener = udp
+        udp.newConnectionHandler = { [weak self] conn in
+            guard let self, self.videoListener === udp else { conn.cancel(); return }
+            // Newest flow = the live sender (a rebuilt sender socket gets a
+            // fresh ephemeral port and restarts its frame ids).
+            self.closeVideoFlow()
+            self.videoConnection = conn
+            conn.stateUpdateHandler = { [weak self] state in
+                guard let self, self.videoConnection === conn else { return }
+                if case .failed(let error) = state {
+                    Log.info("video channel failed: \(error)")
+                    self.closeVideoFlow()
+                }
+            }
+            conn.start(queue: self.queue)
+            self.receiveVideoDatagrams(on: conn)
+            self.startVideoTick()
+        }
+        udp.stateUpdateHandler = { [weak self] state in
+            guard let self, self.videoListener === udp else { return }
+            switch state {
+            case .ready:
+                self.videoListenerReady = true
+                Log.info("video listener ready on udp :\(self.videoPort)")
+                if let connection = self.connection, connection.state == .ready, !self.videoPortAnnounced {
+                    self.sendHello(on: connection)
+                }
+            case .failed(let error):
+                Log.info("video listener failed: \(error) (video stays on TCP)")
+                let wasAnnounced = self.videoPortAnnounced
+                self.stopVideoListener()
+                if wasAnnounced, let connection = self.connection, connection.state == .ready {
+                    self.sendHello(on: connection)
+                }
+            case .cancelled:
+                self.videoListenerReady = false
+            default: break
+            }
+        }
+        udp.start(queue: queue)
+    }
+
+    private func stopVideoListener() {
+        closeVideoFlow()
+        videoListener?.cancel()
+        videoListener = nil
+        videoListenerReady = false
+        videoPortAnnounced = false
+    }
+
+    private func closeVideoFlow() {
+        videoConnection?.cancel()
+        videoConnection = nil
+        videoTickTimer?.cancel()
+        videoTickTimer = nil
+        videoAckSent = false
+        videoOverUDP = false
+        reassembler.reset()
+    }
+
+    private func startVideoTick() {
+        videoTickTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + .milliseconds(4), repeating: .milliseconds(4), leeway: .milliseconds(1))
+        t.setEventHandler { [weak self] in
+            guard let self, let conn = self.videoConnection else { return }
+            let (nacks, needKeyframe) = self.reassembler.tick(now: ProcessInfo.processInfo.systemUptime)
+            if !nacks.isEmpty {
+                conn.batch {
+                    for n in nacks { conn.send(content: n, completion: .idempotent) }
+                }
+            }
+            if needKeyframe { self.requestKeyframeFast() }
+        }
+        videoTickTimer = t
+        t.resume()
+    }
+
+    /// Loss recovery cannot wait for the 1 s limit of requestKeyframeIfNeeded:
+    /// until the keyframe lands the picture is frozen.
+    private func requestKeyframeFast() {
+        guard Date().timeIntervalSince(lastFastKeyframeRequest) > 0.25 else { return }
+        lastFastKeyframeRequest = Date()
+        Log.info("requesting keyframe (UDP frame lost)")
+        sendControl(["type": "kf"])
+    }
+
+    private func receiveVideoDatagrams(on conn: NWConnection) {
+        conn.receiveMessage { [weak self] data, _, _, error in
+            guard let self, self.videoConnection === conn else { return }
+            if let error {
+                Log.info("video channel receive error: \(error)")
+                return
+            }
+            if let data, !data.isEmpty { self.handleVideoDatagram(data) }
+            self.receiveVideoDatagrams(on: conn)
+        }
+    }
+
+    private func handleVideoDatagram(_ data: Data) {
+        lastDataReceived = Date()
+        bytesThisWindow += data.count
+        if let (h, _) = UDPVideoWire.parseVideo(data), h.flags.contains(.probe) {
+            // UDP .ready on the sender proves only a local route; this ack
+            // over TCP proves datagrams really arrive (like cursorAck).
+            if !videoAckSent {
+                videoAckSent = true
+                Log.info("video channel: receiving datagrams")
+                sendControl(["type": "videoAck"])
+            }
+            return
+        }
+        for frame in reassembler.ingest(data, now: ProcessInfo.processInfo.systemUptime) {
+            if UDPVideoWire.isKeyframe(frame), !videoOverUDP {
+                videoOverUDP = true
+                Log.info("video now follows the UDP path")
+            }
+            if videoOverUDP { handleAnnexB(frame) }
+        }
+    }
+
+    /// Every TCP payload passes here: control JSON always goes through;
+    /// video only while the decoder follows the TCP path (see videoOverUDP).
+    private func handleTCPPayload(_ data: Data) {
+        if videoOverUDP, data.contains(0x00) {
+            guard UDPVideoWire.isKeyframe(data) else { return }   // stale TCP frame
+            videoOverUDP = false
+            Log.info("video back on the TCP path (sender fell back)")
+        }
+        handleAnnexB(data)
+    }
+
     private func startListener() {
         do {
             // noDelay matters most in THIS direction: touch events are tiny
@@ -598,6 +766,10 @@ final class StreamReceiver: ObservableObject {
             let params = NWParameters(tls: nil, tcp: tcp)
             params.allowLocalEndpointReuse = true
             params.serviceClass = .interactiveVideo
+            // AWDL (Apple extra screen app fork): advertise and accept over the
+            // peer-to-peer link too, so the Mac finds this device with no
+            // shared Wi-Fi network (café, train) — the link AirDrop uses.
+            params.includePeerToPeer = true
             listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
         } catch {
             setStatus("Listener failed: \(error.localizedDescription)")
@@ -679,6 +851,7 @@ final class StreamReceiver: ObservableObject {
         }
         listener?.start(queue: queue)
         startCursorListener()
+        startVideoListener()
     }
 
     /// Make `conn` the session: replace any existing connection and reset
@@ -703,6 +876,9 @@ final class StreamReceiver: ObservableObject {
         resetStreamState()
         lastCursorSeq = 0   // the sender restarts its cursor sequence per session
         cursorPortAnnounced = false
+        // Same for the UDP video flow: the new sender opens its own.
+        closeVideoFlow()
+        videoPortAnnounced = false
         // Hide the previous sender's cursor: replayed into a fresh video view
         // it would ghost over a new sender that never sends one (mirror mode
         // hides no local cursor and streams no sprite).
@@ -975,6 +1151,8 @@ final class StreamReceiver: ObservableObject {
         // so a sender never dials a port nobody answers on.
         let announcesCursorPort = includeCursorPort && cursorListenerReady
         if announcesCursorPort { hello["cursorPort"] = Int(cursorPort) }
+        let announcesVideoPort = includeCursorPort && videoListenerReady
+        if announcesVideoPort { hello["videoPort"] = Int(videoPort) }
         // Additive: decode ceiling (PROTOCOL.md 6.5) — ask for the full
         // desktop but a stream no larger than this machine can decode.
         if let maxEncodeWide, let maxEncodeHigh {
@@ -996,7 +1174,10 @@ final class StreamReceiver: ObservableObject {
         lastAdvertisedAddrs = addrs
         // A provisional hello goes to a candidate while the old connection is
         // still active; it must not change bookkeeping for that live session.
-        if connection === conn { cursorPortAnnounced = announcesCursorPort }
+        if connection === conn {
+            cursorPortAnnounced = announcesCursorPort
+            videoPortAnnounced = announcesVideoPort
+        }
         sendControl(hello, on: conn)
         let power = hello["power"] as? [String] ?? []
         Log.info("hello sent\(announcesCursorPort ? " (cursorPort \(cursorPort))" : "")"
@@ -1139,7 +1320,7 @@ final class StreamReceiver: ObservableObject {
             guard buffer.distance(from: cursor, to: buffer.endIndex) >= 4 + len else { break }
             let start = buffer.index(cursor, offsetBy: 4)
             let end = buffer.index(start, offsetBy: len)
-            handleAnnexB(Data(buffer[start..<end]))
+            handleTCPPayload(Data(buffer[start..<end]))
             cursor = end
         }
         buffer.removeSubrange(buffer.startIndex..<cursor)
@@ -1423,7 +1604,11 @@ final class StreamReceiver: ObservableObject {
             stats.encodeP50 = percentile(encodeWindow, 0.5)
             stats.rttMs = lastRttMs
             stats.e2eSamples = e2eRing
-            stats.transport = transport
+            stats.transport = videoOverUDP ? transport + "·UDP" : transport
+            let udp = reassembler.stats
+            udpLostThisWindow = udp.framesLost - lastUDPStats.framesLost
+            udpNacksThisWindow = udp.nacksSent - lastUDPStats.nacksSent
+            lastUDPStats = udp
             stats.codec = streamCodec == "hevc" ? "HEVC" : "H.264"
             let medianInterval = percentile(frameIntervals, 0.5)
             stats.hitches = frameIntervals.filter { $0 > medianInterval * 1.5 }.count
@@ -1474,6 +1659,9 @@ final class StreamReceiver: ObservableObject {
                     "int95": percentile(frameIntervals, 0.95).rounded(),
                     "hitch": stats.hitches,
                     "codec": stats.codec,
+                    "udp": videoOverUDP,
+                    "udpLost": udpLostThisWindow,
+                    "udpNacks": udpNacksThisWindow,
                 ])
                 e2eWindow.removeAll(keepingCapacity: true)
                 encodeWindow.removeAll(keepingCapacity: true)
