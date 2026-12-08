@@ -6,11 +6,13 @@
 >
 > **What's different from OpenDisplay**
 > - **Adaptive wireless video: TCP or UDP, chosen automatically.** On clean Wi-Fi it uses TCP
->   (measured smoothest); when Wi-Fi gets busy it moves to UDP with resend requests (in a
->   flood test: worst frames 209 ms → ~45 ms) and back to TCP once it's clean for a minute.
+>   (measured smoothest); when Wi-Fi gets busy it moves to UDP with resend requests (in flood
+>   tests: worst frames 140–209 ms → ~30–50 ms) and back to TCP once it's clean for a minute.
+>   No false switches on clean Wi-Fi; a network that blocks UDP is retried less and less often.
 >   The overlay shows `WiFi` or `WiFi·UDP`.
 > - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network (used only when
->   needed — it makes router Wi-Fi stutter).
+>   needed — it makes router Wi-Fi stutter). While idle the iPhone also advertises over AWDL, so
+>   café Wi-Fi that hides devices from each other shouldn't stop it (not yet tested live).
 > - **Smoother on the M1:** the encoder works on 2 frames at once (no skipped frames).
 > - **Cable unchanged** (TCP over USB/Thunderbolt — already the fastest).
 > - Own app names (**"Extra Screen"**, bundle ids `local.extrascreen.*`), so it installs next to

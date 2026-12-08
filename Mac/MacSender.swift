@@ -292,6 +292,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     //   defaults write local.extrascreen.mac.debug videoTransport udp|tcp|auto
     // (udpVideoDisabled YES still forces TCP). Queue-confined.
     private var transportPolicy = TransportPolicy()
+    /// Whether a Wi-Fi dial may use AWDL: only for a device the router's
+    /// Bonjour can't see (receivers also advertise over AWDL while idle).
+    /// Set from the main actor, read when dialing; a Bool, a stale read only
+    /// affects one dial.
+    var dialPeerToPeer = true
     private var offeredVideoPort: Int?
     private var videoTransportSetting: String {
         if UserDefaults.standard.bool(forKey: "udpVideoDisabled") { return "tcp" }
@@ -1738,6 +1743,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         Log.info("connection ready to \(endpointName)")
         connectionGeneration &+= 1
         let readyGeneration = connectionGeneration
+        // Every session starts on TCP with a fresh auto-transport history.
+        transportPolicy = TransportPolicy()
+        offeredVideoPort = nil
         // Per-session; the receiver rewound its floor with the connection.
         // Keep both cursor-side resets on the cursor queue so reconnects do
         // not race the 120 Hz sampler. Publishing the matching generation in
@@ -1793,7 +1801,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 && !path.usesInterfaceType(.cellular)
             currentPathUsesWiFi = path.usesInterfaceType(.wifi)
             let names = path.availableInterfaces.map(\.name).joined(separator: ",")
-            pathUsesAWDL = path.availableInterfaces.first?.name.hasPrefix("awdl") == true
+            pathUsesAWDL = Self.isAWDL(path)
             Log.info("connection path to \(endpointName): \(names) wired=\(wired) direct=\(currentPathDirectLink)")
             // A Bonjour dial that lands on loopback went to a proxy on this
             // Mac, not to the device (only a receiver on this same Mac, a
@@ -2045,7 +2053,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         params.preferNoProxies = true
         // AWDL (Apple extra screen app fork): a Bonjour result seen only over
         // the peer-to-peer link must be dialable over it too.
-        params.includePeerToPeer = !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
+        params.includePeerToPeer = dialPeerToPeer
+            && !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -3202,15 +3211,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         recordSent(bytes: bytes)
     }
 
-    /// Dial the receiver's UDP video port (on `queue`). Only for a wireless
-    /// TCP session; the host and interface are the ones the live TCP
-    /// connection reached, so an AWDL session stays on awdl0.
     /// Feed one stats window to the auto TCP/UDP policy and act on it.
     private func applyTransportPolicy(stats obj: [String: Any]) {
         guard videoTransportSetting == "auto", let port = offeredVideoPort,
               case .tcp = transport, let path = connection?.currentPath,
               path.usesInterfaceType(.wifi), !currentPathDirectLink,
-              path.availableInterfaces.first?.name.hasPrefix("awdl") != true else { return }
+              !Self.isAWDL(path) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         // The UDP flow can fail on its own (no ack, no reports): follow it.
         if transportPolicy.mode == .udp, videoUDP == nil { transportPolicy.fellBackToTCP(now: now) }
@@ -3229,6 +3235,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Dial the receiver's UDP video port (on `queue`). Only for a wireless
+    /// TCP session; the host and interface are the ones the live TCP
+    /// connection reached, so an AWDL session stays on awdl0.
     private func openVideoChannel(port: Int) {
         guard !UserDefaults.standard.bool(forKey: "udpVideoDisabled"),
               case .tcp = transport, let conn = connection, connectionReady,
@@ -3237,7 +3246,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
               // Not over AWDL (2026-12-08): the receiver gets the datagrams but
               // its replies (reports, NACKs) never reach this Mac, so UDP falls
               // back after 1.5 s every time. TCP, as upstream, until solved.
-              path.availableInterfaces.first?.name.hasPrefix("awdl") != true,
+              !Self.isAWDL(path),
               port > 0, port <= Int(UInt16.max),
               let udpPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
             closeVideoChannel()
@@ -3449,3 +3458,13 @@ extension MacSender {
     }
 }
 #endif
+
+@available(macOS 14.0, *)
+extension MacSender {
+    /// A path rides AWDL if its link-local peer is scoped to awdl* (the
+    /// interface list's order is not reliable: en0 can precede awdl0).
+    static func isAWDL(_ path: NWPath) -> Bool {
+        if let remote = path.remoteEndpoint, "\(remote)".contains("%awdl") { return true }
+        return path.availableInterfaces.first?.name.hasPrefix("awdl") == true
+    }
+}

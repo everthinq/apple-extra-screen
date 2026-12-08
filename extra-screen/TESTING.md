@@ -126,3 +126,9 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 ## Auto TCP/UDP (2026-12-09 01:52, uncommitted)
 - `Mac/TransportPolicy.swift`: Wi-Fi starts on TCP; 2 bad 5 s windows (e2e95 > 60 ms, ≥3 stalls or ≥5 net drops) → UDP; 60 s clean UDP (0 lost, 0 stalls, e2e95 < 40) → TCP; ≥30 s between switches; static windows (fps < 10) ignored. Override: `defaults write local.extrascreen.mac.debug videoTransport udp|tcp|auto`.
 - Live test with `networkQuality` flooding Wi-Fi (01:52:16–48): TCP e2e95 43 → 62 → **209 ms** → switched to UDP at 01:52:29 → UDP 48/41 ms during the flood, 27–31 after → back to TCP at 01:53:45. ✅
+
+## Review fixes (2026-12-09 02:00-02:28, uncommitted)
+- 10 review findings fixed (5 s stats totals, discovery union, AWDL advertise while idle + TCP-only re-advertise, AWDL detection by %awdl scope, receiver stop/retry loop, UDP back-off, per-session policy, Ethernet+Wi-Fi Mac, doc comment, launch restart).
+- Recalibrated from live data: stalls per 5 s are 0-9 on clean Wi-Fi (content) → stalls count only with e2e95 > 40; first 2 windows of a session ignored (startup e2e95 70-90 caused a false switch).
+- Live: re-advertise keeps the session (p95 26-28 ms on TCP); flood 02:26:38 → UDP at 02:26:52 (TCP p95 140) → UDP 30-50 ms → back to TCP 02:28:08. ✅
+- Not tested live: client-isolated / different-network Wi-Fi discovery (needs a second network).

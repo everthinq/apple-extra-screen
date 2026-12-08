@@ -321,7 +321,9 @@ final class SenderController: ObservableObject {
         startBrowsing()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let onWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            // Any Wi-Fi interface up (a Mac on Ethernet + Wi-Fi counts).
+            let onWiFi = path.status == .satisfied
+                && path.availableInterfaces.contains { $0.type == .wifi }
             Task { @MainActor in
                 guard let self else { return }
                 self.macOnWiFi = onWiFi
@@ -396,10 +398,18 @@ final class SenderController: ObservableObject {
         awdlResults = []
     }
 
-    /// The AWDL browser sees every interface (a superset) once it has
-    /// results; until then, and without it, the always-on list.
+    /// The router list, plus devices only the AWDL browser found. Never the
+    /// AWDL list alone: it fills in one service at a time, and a device
+    /// missing from it would look vanished to a live session.
     private func browseResultsChanged() {
-        discovered = awdlBrowser != nil && !awdlResults.isEmpty ? awdlResults : infraResults
+        discovered = infraResults + awdlResults.filter { awdl in
+            !infraResults.contains { sameDevice($0, awdl) }
+        }
+        for s in sessions where !s.onUSB {
+            if case .wifi = s.target {
+                s.sender.dialPeerToPeer = wifiService(for: s, in: infraResults) == nil
+            }
+        }
         logDiscoveredReceivers()
         endSessionsWhoseServiceVanished()
         autoConnect()
@@ -482,6 +492,11 @@ final class SenderController: ObservableObject {
     }
 
     // MARK: - Physical-device identity
+
+    private func sameDevice(_ a: NWBrowser.Result, _ b: NWBrowser.Result) -> Bool {
+        if let ia = txtID(of: a), let ib = txtID(of: b) { return ia == ib }
+        return serviceName(of: a) != nil && serviceName(of: a) == serviceName(of: b)
+    }
 
     private func serviceName(of result: NWBrowser.Result) -> String? {
         if case .service(let name, _, _, _) = result.endpoint { return name }
@@ -833,6 +848,7 @@ final class SenderController: ObservableObject {
                                awaitingWake: awaitingWake)
         let session = DeviceSession(id: id, target: target, name: name, sender: sender)
         if case .wifi(let result) = target {
+            sender.dialPeerToPeer = !infraResults.contains { sameDevice($0, result) }
             session.wifiServiceName = serviceName(of: result)
         }
         sender.onStatus = { [weak session] text in

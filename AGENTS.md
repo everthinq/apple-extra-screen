@@ -58,20 +58,29 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   one receiver at 60 fps is safe (PLAN.md, encoder budget).
 - **AWDL only where needed** (measured 2026-12-08: AWDL activity on either
   device pulls the radio off the router channel → worst 5% of frames ~100 ms
-  instead of ~25 ms). Receiver advertises over AWDL only when it has no Wi-Fi
-  network (listeners restart only when idle). Mac: an AWDL browser runs while
-  idle, when the Mac has no Wi-Fi network, or while a session rides AWDL;
-  otherwise only the AWDL-free browser. Switching swaps which list
-  `discovered` mirrors, so no session sees its service vanish.
+  instead of ~25 ms). Receiver: advertises over AWDL while idle (≥ 3 s, so a
+  Mac behind client-isolated Wi-Fi still finds it), when it has no Wi-Fi
+  network, or while its session rides AWDL; a session on the router/cable
+  re-advertises the TCP listener without AWDL (only TCP — the UDP listeners own
+  live flows; waits for `.cancelled`, else EADDRINUSE). Mac: an AWDL browser
+  runs while idle, when the Mac has no Wi-Fi interface, or while a session
+  rides AWDL. `discovered` = router list + devices only AWDL found (never the
+  AWDL list alone); a Wi-Fi dial may use AWDL (`dialPeerToPeer`) only for a
+  device the router list lacks. AWDL detection = peer scoped `%awdl*`
+  (`MacSender.isAWDL`), not interface order.
 - **No UDP video over AWDL**: the receiver gets the datagrams but its replies
   (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.
 - **Adaptive TCP/UDP on Wi-Fi (the owner wants it adaptive — don't hard-wire a mode).**
-  Starts on TCP (on clean Wi-Fi it measured as fast as UDP with fewer hitches);
-  two bad 5 s windows (e2e95 > 60 ms, ≥ 3 stalls or ≥ 5 net drops) → UDP;
-  60 s of clean UDP (0 lost, 0 stalls, e2e95 < 40 ms) → TCP; ≥ 30 s between
-  switches; windows with fps < 10 are ignored. Verified 2026-12-09 with
-  `networkQuality` flooding Wi-Fi: TCP p95 209 ms → UDP ~45 ms → back to TCP.
-  Cable and AWDL stay TCP.
+  `Mac/TransportPolicy.swift`, fed by the phone's 5 s report (fps, stalls,
+  udpLost, udpNacks are 5 s totals; e2e95 over the same window). Each session
+  starts on TCP with a fresh policy; its first 2 windows (startup) are ignored.
+  Two bad windows in a row (e2e95 > 60 ms, ≥ 5 net drops, or ≥ 8 stalls *with*
+  e2e95 > 40) → UDP; 60 s of clean UDP (0 lost, e2e95 < 40) → TCP; ≥ 30 s
+  between switches; fps < 10 windows ignored. Stalls alone are content (0–9 per
+  5 s on clean Wi-Fi). A UDP flow that fails on its own backs off 30 s → 60 →
+  … → 10 min (reset when UDP works). Verified 2026-12-09 with `networkQuality`
+  flooding Wi-Fi: TCP p95 140–209 ms → UDP ~30–50 ms → back to TCP after 60 s;
+  no false switch on clean Wi-Fi. Cable and AWDL stay TCP.
 - **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
 - Debug knobs (`defaults write local.extrascreen.mac.debug …`, for A/B tests only — leave unset):
   `videoTransport udp|tcp|auto` (default auto), `udpVideoDisabled -bool YES` (= tcp),
