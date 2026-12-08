@@ -56,8 +56,8 @@ If something looks wrong, send me the Mac log: `~/Library/Logs/Extra Screen Dev/
 | B Wi-Fi UDP | ~27 (YouTube is ~30 fps) | 25 / **47** (was ~100 before fix) | ~20–28 per 5 s | WiFi·UDP HEVC | 0 loss. FIX: phone advertised over AWDL → radio hopped off the router channel → p95 ~100 ms. Now AWDL only when the phone has no Wi-Fi network (StreamReceiver path monitor). Router: 5 GHz ax ch52, 960 Mbit/s |
 | C AWDL | — | — | — | WiFi (TCP) | ✅ PASSED 2026-12-08: iPhone with no Wi-Fi network connects over awdl0. UDP over AWDL: phone receives datagrams but its replies never reach the Mac (not the firewall — app is permitted) → UDP now skipped on AWDL (TCP, as upstream); root cause open |
 | D switching | — | — | — | USB ↔ WiFi·UDP | ✅ PASSED 2026-12-09: 10× each way, switch ~0.1 s, freezes mostly <1 s; once ~5 s (keyframe loss storm after USB→Wi-Fi, open) |
-| E Wi-Fi TCP | | | | | |
-| F touch | | | | | |
+| E Wi-Fi TCP | 56–60 (TCP) vs 55–60 (UDP) | TCP ~23 / 25–29 vs UDP 24 / 27–32 | TCP 3–15 vs UDP 5–29 per 5 s | WiFi vs WiFi·UDP | ✅ 2026-12-09, Best, 60 fps video, clean 5 GHz Wi-Fi: both 0 stalls, 0 loss; TCP slightly smoother (fewer hitches). UDP's edge only shows on lossy/contended Wi-Fi (upstream research). Left udpVideoDisabled=YES (TCP) on the user's Mac. |
+| F touch | — | — | — | — | ✅ PASSED 2026-12-09: tap, drag, two-finger scroll work |
 
 ## Results — iPhone 17, iOS 27.2 (optional)
 Same table as above.
@@ -96,8 +96,8 @@ Debug knobs: `peerToPeerDisabled` (Mac), `maxPendingEncodes N`, `testPattern -bo
 ## ⏰ Remaining iPhone 11 Pro Max tests (as of 2026-12-08)
 - [x] **C. No shared Wi-Fi (AWDL)** — PASSED (over TCP; UDP-over-AWDL bug open) — most important: AWDL is now used only when a device has no Wi-Fi network, so verify it still connects (iPhone: forget the network, keep Wi-Fi on).
 - [x] **D. Cable switching** — PASSED (one ~5 s freeze, keyframe-storm bug open)
-- [ ] **E. UDP vs TCP** (optional now).
-- [ ] **F. Touch** — tap, drag, two-finger scroll.
+- [x] **E. UDP vs TCP** — done: TCP ≥ UDP on clean Wi-Fi
+- [x] **F. Touch** — PASSED
 Then: iPhone 17 (optional) and ⏰ iPad Air 1.
 
 ## ⏰ Next (2026-12-08 late): Wi-Fi burst test — after the cable fix
@@ -122,3 +122,7 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - Cause found: after switching to Wi-Fi, a keyframe at Best (~250 datagrams in one burst) lost packets → phone asked again → storm (24–29 lost, ~400 NACKs, 54–72 Mbit/s spikes). Also a stray old UDP flow asked for keyframes 4×/s for 2 s after switching to USB.
 - ❌ Tried (01:25) and REVERTED (01:33): Mac UDP pacing (24 datagrams/ms) + phone keyframe guards. Loss stayed (~316 NACKs / 24 lost per switch) and the user saw 10 s and ~60 s freezes (Mac log silent 01:28:38–01:29:41). Back to commit 26dcca5 behaviour.
 - Next idea (unverified): loss on big keyframes may be the iPhone not draining its UDP socket fast enough (receive on the same queue as decoding) — measure before fixing. Simplest mitigation: Quality Balanced (smaller keyframes).
+
+## Auto TCP/UDP (2026-12-09 01:52, uncommitted)
+- `Mac/TransportPolicy.swift`: Wi-Fi starts on TCP; 2 bad 5 s windows (e2e95 > 60 ms, ≥3 stalls or ≥5 net drops) → UDP; 60 s clean UDP (0 lost, 0 stalls, e2e95 < 40) → TCP; ≥30 s between switches; static windows (fps < 10) ignored. Override: `defaults write local.extrascreen.mac.debug videoTransport udp|tcp|auto`.
+- Live test with `networkQuality` flooding Wi-Fi (01:52:16–48): TCP e2e95 43 → 62 → **209 ms** → switched to UDP at 01:52:29 → UDP 48/41 ms during the flood, 27–31 after → back to TCP at 01:53:45. ✅

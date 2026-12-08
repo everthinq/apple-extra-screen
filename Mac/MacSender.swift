@@ -288,6 +288,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoUDP: NWConnection?
     private var videoUDPPort: NWEndpoint.Port?
     private var videoUDPConfirmed = false
+    // Auto TCP/UDP on wireless links (Mac/TransportPolicy.swift). Override:
+    //   defaults write local.extrascreen.mac.debug videoTransport udp|tcp|auto
+    // (udpVideoDisabled YES still forces TCP). Queue-confined.
+    private var transportPolicy = TransportPolicy()
+    private var offeredVideoPort: Int?
+    private var videoTransportSetting: String {
+        if UserDefaults.standard.bool(forKey: "udpVideoDisabled") { return "tcp" }
+        let v = UserDefaults.standard.string(forKey: "videoTransport") ?? "auto"
+        return ["udp", "tcp", "auto"].contains(v) ? v : "auto"
+    }
+    private var wantsUDP: Bool {
+        switch videoTransportSetting {
+        case "udp": return true
+        case "tcp": return false
+        default: return transportPolicy.mode == .udp
+        }
+    }
     private var videoProbeNonce: UInt32 = 0
     private var lastVideoReportAt: TimeInterval = 0
     private let packetizer = UDPVideoPacketizer()
@@ -2564,6 +2581,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             if let json = try? JSONSerialization.data(withJSONObject: obj),
                let line = String(data: json, encoding: .utf8) {
                 Log.info("PHONE-STATS \(line) | mac enc↓=\(dropsEncThisWindow) net↓=\(dropsNetThisWindow) pending=\(pendingSends)")
+                applyTransportPolicy(stats: obj)
                 dropsEncThisWindow = 0
                 dropsNetThisWindow = 0
             }
@@ -2604,7 +2622,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 } else {
                     closeCursorChannel()
                 }
-                if let port = info.videoPort {
+                offeredVideoPort = info.videoPort
+                if let port = info.videoPort, wantsUDP {
                     openVideoChannel(port: port)
                 } else {
                     closeVideoChannel()
@@ -3186,6 +3205,30 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Dial the receiver's UDP video port (on `queue`). Only for a wireless
     /// TCP session; the host and interface are the ones the live TCP
     /// connection reached, so an AWDL session stays on awdl0.
+    /// Feed one stats window to the auto TCP/UDP policy and act on it.
+    private func applyTransportPolicy(stats obj: [String: Any]) {
+        guard videoTransportSetting == "auto", let port = offeredVideoPort,
+              case .tcp = transport, let path = connection?.currentPath,
+              path.usesInterfaceType(.wifi), !currentPathDirectLink,
+              path.availableInterfaces.first?.name.hasPrefix("awdl") != true else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        // The UDP flow can fail on its own (no ack, no reports): follow it.
+        if transportPolicy.mode == .udp, videoUDP == nil { transportPolicy.fellBackToTCP(now: now) }
+        func num(_ k: String) -> Double { (obj[k] as? NSNumber)?.doubleValue ?? 0 }
+        let window = TransportPolicy.Window(fps: num("fps"), e2e95: num("e2e95"),
+                                            stalls: Int(num("stalls")), udpLost: Int(num("udpLost")),
+                                            netDrops: dropsNetThisWindow)
+        switch transportPolicy.observe(window, now: now) {
+        case .stay: break
+        case .switchToUDP:
+            Log.info("auto transport: TCP struggling (e2e95 \(Int(window.e2e95)) ms, stalls \(window.stalls), net drops \(window.netDrops)) — trying UDP")
+            openVideoChannel(port: port)
+        case .switchToTCP:
+            Log.info("auto transport: UDP clean for 60 s — back to TCP")
+            closeVideoChannel()
+        }
+    }
+
     private func openVideoChannel(port: Int) {
         guard !UserDefaults.standard.bool(forKey: "udpVideoDisabled"),
               case .tcp = transport, let conn = connection, connectionReady,

@@ -166,6 +166,7 @@ targets:
       - Mac/PhoneInfo.swift
       - Mac/DesktopPolicy.swift
       - Mac/CaptureSourceCheck.swift
+      - Mac/TransportPolicy.swift
       - Mac/AndroidUSBFunction.swift
       - Mac/USBAccessory.swift
       - Mac/Log.swift

@@ -5,9 +5,10 @@
 > router needed) — with automatic switching. Private repo, not distributed.
 >
 > **What's different from OpenDisplay**
-> - **Wireless video over UDP with resend requests** (OpenDisplay's own tests showed this
->   halves the worst Wi-Fi freezes). The overlay shows `WiFi·UDP` when it's active; it falls
->   back to TCP on its own if UDP stops working.
+> - **Adaptive wireless video: TCP or UDP, chosen automatically.** On clean Wi-Fi it uses TCP
+>   (measured smoothest); when Wi-Fi gets busy it moves to UDP with resend requests (in a
+>   flood test: worst frames 209 ms → ~45 ms) and back to TCP once it's clean for a minute.
+>   The overlay shows `WiFi` or `WiFi·UDP`.
 > - **AWDL:** the Mac finds the iPhone/iPad even without a shared Wi-Fi network (used only when
 >   needed — it makes router Wi-Fi stutter).
 > - **Smoother on the M1:** the encoder works on 2 frames at once (no skipped frames).
@@ -16,8 +17,8 @@
 >   the App Store OpenDisplay; never auto-updates to upstream.
 >
 > **Status (2026-12-09):** **works on the iPhone 11 Pro Max (iOS 27.2)** — cable 59 fps / ~18 ms,
-> Wi-Fi 57–60 fps / ~25–30 ms, and with no shared Wi-Fi (AWDL). Still to test: cable switching,
-> touch, iPhone 17 (maybe), iPad Air 1 (iOS 12). The sender is the MacBook Air M1.
+> Wi-Fi 57–60 fps / ~25–30 ms at Best, with no shared Wi-Fi (AWDL), cable switching (~0.1 s) and
+> touch all tested. Next: iPhone 17 (maybe), iPad Air 1 (iOS 12). The sender is the MacBook Air M1.
 >
 > **Start here:** [extra-screen/TESTING.md](extra-screen/TESTING.md) (setup + test checklist) ·
 > [extra-screen/PLAN.md](extra-screen/PLAN.md) (plan, measured limits) ·

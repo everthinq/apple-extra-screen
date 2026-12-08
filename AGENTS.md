@@ -10,9 +10,11 @@ is not shipped to anyone.
 **State (2026-12-09):** **works on an iPhone 11 Pro Max (iOS 27.2)** from the
 MacBook Air M1 — cable 59 fps / p95 18–20 ms; router Wi-Fi 57–60 fps / p95
 25–32 ms (Quality Balanced); test C (no shared Wi-Fi, AWDL) passes over TCP.
-Fixes from the first device test are in (see invariants). Open: iPhone tests
-D (cable switching), E, F (touch); smooth Wi-Fi at Best/high bitrate (pacing +
-adaptive bitrate); UDP over AWDL (replies lost); iPhone 17 (maybe); iPad Air 1.
+Fixes from the first device test are in (see invariants). iPhone tests A–F all done
+(2026-12-09); adaptive TCP/UDP on Wi-Fi added. Open: UDP over AWDL (replies
+lost; low priority), rare keyframe-loss storm after USB→Wi-Fi (owner doesn't
+care; UDP pacing was tried and made it worse — reverted), iPhone 17 (maybe),
+iPad Air 1 (iOS 12 client: port UDP + AWDL + adaptive).
 
 **Read before working:** `extra-screen/PLAN.md` (plan, measured facts, phases),
 `extra-screen/TESTING.md` (test order, setup, checklist, results tables),
@@ -32,7 +34,8 @@ in sync when you change them.
 | Piece | Where | Notes |
 |---|---|---|
 | UDP video wire format, packetizer, reassembler | `Shared/UDPVideo.swift` | header 12 B, datagrams ≤ 1200 B, NACK resends, heartbeat + report, probe with nonce |
-| Sender side | `Mac/MacSender.swift` (search `videoUDP`, `openVideoChannel`, `videoUDPHeartbeat`) | opens UDP only on a **wireless** `.tcp` session when hello offers `videoPort`; falls back to TCP on failure or 1.5 s without reports |
+| Sender side | `Mac/MacSender.swift` (search `videoUDP`, `openVideoChannel`, `videoUDPHeartbeat`, `applyTransportPolicy`) | UDP only on a **wireless** `.tcp` session when hello offers `videoPort` and the policy wants it; falls back to TCP on failure or 1.5 s without reports |
+| Auto TCP/UDP | `Mac/TransportPolicy.swift` (+ `MacTests/TransportPolicyTests.swift`) | fed by the phone's 5 s stats; see invariants |
 | Receiver side | `Shared/StreamReceiver.swift` (search `videoListener`, `handleVideoDatagram`, `handleTCPPayload`) | listener on port+2 with `includePeerToPeer`; decoder path switches on keyframes |
 | AWDL policy | receiver: `StreamReceiver` `peerToPeerWanted` (NWPathMonitor); Mac: `OpenSidecarMacApp` `browser` (never AWDL) + `awdlBrowser` (`awdlWanted`) | see invariants |
 | Encoder slots | `MacSender.maxPendingEncodes` = 2 | M1 HEVC encodes take 10–15 ms |
@@ -62,8 +65,16 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   `discovered` mirrors, so no session sees its service vanish.
 - **No UDP video over AWDL**: the receiver gets the datagrams but its replies
   (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.
+- **Adaptive TCP/UDP on Wi-Fi (the owner wants it adaptive — don't hard-wire a mode).**
+  Starts on TCP (on clean Wi-Fi it measured as fast as UDP with fewer hitches);
+  two bad 5 s windows (e2e95 > 60 ms, ≥ 3 stalls or ≥ 5 net drops) → UDP;
+  60 s of clean UDP (0 lost, 0 stalls, e2e95 < 40 ms) → TCP; ≥ 30 s between
+  switches; windows with fps < 10 are ignored. Verified 2026-12-09 with
+  `networkQuality` flooding Wi-Fi: TCP p95 209 ms → UDP ~45 ms → back to TCP.
+  Cable and AWDL stay TCP.
 - **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
-- Debug knobs (`defaults write local.extrascreen.mac.debug …`): `udpVideoDisabled -bool YES`,
+- Debug knobs (`defaults write local.extrascreen.mac.debug …`, for A/B tests only — leave unset):
+  `videoTransport udp|tcp|auto` (default auto), `udpVideoDisabled -bool YES` (= tcp),
   `peerToPeerDisabled -bool YES`, `maxPendingEncodes -int N`, `testPattern -bool true`
   (steady 60 fps source — use it to measure smoothness; Chrome/YouTube can drop frames itself).
 
