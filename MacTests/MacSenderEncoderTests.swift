@@ -65,11 +65,14 @@ final class MacSenderEncoderTests: XCTestCase {
         let frame = try buffer()
 
         sender.onQueueForTesting {
-            sender.encodeForTesting(frame, pts: time(0))   // takes the one slot
+            // Fill every slot (the fork allows 2 in flight on the M1).
+            for i in 0..<encoder.maxInFlight {
+                sender.encodeForTesting(frame, pts: time(i))
+            }
             sender.needsKeyframeForTesting = true          // a reconnect, a receiver's request
-            sender.encodeForTesting(frame, pts: time(1))
+            sender.encodeForTesting(frame, pts: time(encoder.maxInFlight))
 
-            XCTAssertEqual(encoder.inFlight, 1, "the second frame was refused")
+            XCTAssertEqual(encoder.inFlight, encoder.maxInFlight, "the extra frame was refused")
             XCTAssertTrue(sender.needsKeyframeForTesting)
         }
     }

@@ -52,8 +52,8 @@ If something looks wrong, send me the Mac log: `~/Library/Logs/Extra Screen Dev/
 ## Results — iPhone 11 Pro Max, iOS 27.2 (fill in)
 | Test | fps | e2e p50 / p95 (ms) | hitches | label | notes |
 |---|---|---|---|---|---|
-| A cable | | | | | |
-| B Wi-Fi UDP | | | | | |
+| A cable | 40 (mac cap 52, mostly static screen) | 16 / 18 | 31 (cumulative) | USB | 0 stalls, rtt 7 ms, encode 12 ms, 2 Mbit/s, 1240×2688 HEVC; landscape works (Orientation Lock was on) |
+| B Wi-Fi UDP | ~27 (YouTube is ~30 fps) | 25 / **47** (was ~100 before fix) | ~20–28 per 5 s | WiFi·UDP HEVC | 0 loss. FIX: phone advertised over AWDL → radio hopped off the router channel → p95 ~100 ms. Now AWDL only when the phone has no Wi-Fi network (StreamReceiver path monitor). Router: 5 GHz ax ch52, 960 Mbit/s |
 | C AWDL | | | | | |
 | D switching | | | | | freeze length: |
 | E Wi-Fi TCP | | | | | |
@@ -73,3 +73,29 @@ Same table as above.
 - The Mac receiver (another Mac / the future iMac as a screen) has the same UDP + AWDL code, untested until there's a second Mac.
 - One encoder on the M1: several screens at 60 fps at once won't work (PLAN.md, encoder budget).
 - Free Apple ID: the iPhone app expires after 7 days. Press Run in Xcode again.
+
+## Setup gotchas found on the first real install (2026-12-08, iPhone 11 Pro Max)
+- Xcode 27 shows **Sign In…** (not +) when no account exists.
+- Team ID can be read without clicking: `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` → put it in `.env` → `./generate.sh`.
+- Keychain prompt "codesign wants to access key" = Mac login password → **Always Allow**.
+- Device "unavailable" = no USB data link (replug / data cable), then Developer Mode.
+- Xcode stuck on "Debugging…" with nothing on the phone = Apple ID not trusted on the iPhone (Settings → General → VPN & Device Management → Trust). Install without Xcode: `xcrun devicectl device install app --device <UDID> <DerivedData>/Debug-iphoneos/OpenSidecariOS.app`.
+- Running another scheme in Xcode stops the Mac app; start it with `open <DerivedData>/Debug/"Extra Screen Dev.app"`.
+- ✅ First picture on the iPhone over USB: 2026-12-08 19:55.
+
+- ⏱ 2026-12-08 20:25:29 — user switched Quality Best → **Balanced** (A/B for encoder drops while scrolling). Compare PHONE-STATS before/after this time in the Mac log.
+
+## Fixes from the first iPhone test (2026-12-08, not committed yet)
+| Problem | Cause (measured) | Fix | Result |
+|---|---|---|---|
+| Wi-Fi: p95 ~100 ms, ~4 stalls / 5 s | AWDL advertising/browsing (phone **and** Mac) pulls the radio off the router channel | AWDL only when that device has no Wi-Fi network (`StreamReceiver` + Mac browser path monitors) | p95 19–25 ms, 0 stalls (= cable) |
+| Choppy motion, even on test pattern | M1 HEVC encode 10–15 ms with 1 frame in flight → 4–31 skipped frames / 5 s | `maxPendingEncodes` default 2 | 59 fps, 0 skips, 0 hitches, p95 +2 ms |
+| Capture | — | — | 59–60 fps (fine) |
+Debug knobs: `peerToPeerDisabled` (Mac), `maxPendingEncodes N`, `testPattern -bool true` (all `local.extrascreen.mac.debug`).
+
+## ⏰ Remaining iPhone 11 Pro Max tests (as of 2026-12-08)
+- [ ] **C. No shared Wi-Fi (AWDL)** — most important: AWDL is now used only when a device has no Wi-Fi network, so verify it still connects (iPhone: forget the network, keep Wi-Fi on).
+- [ ] **D. Cable switching** — plug/unplug 10×, note freeze length.
+- [ ] **E. UDP vs TCP** (optional now).
+- [ ] **F. Touch** — tap, drag, two-finger scroll.
+Then: iPhone 17 (optional) and ⏰ iPad Air 1.

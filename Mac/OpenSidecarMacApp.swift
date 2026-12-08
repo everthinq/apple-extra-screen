@@ -230,6 +230,13 @@ final class SenderController: ObservableObject {
     var running: Bool { !sessions.isEmpty }
 
     private var browser: NWBrowser?
+    // AWDL only when this Mac is not on a Wi-Fi network (Apple extra screen
+    // app fork). Measured 2026-12-08: while browsing over AWDL, the radio kept
+    // leaving the router's channel and the worst 5% of frames took ~100 ms
+    // instead of ~30 ms (with the receiver's AWDL off too).
+    private var wantPeerToPeer = true
+    private var browsingPeerToPeer = true
+    private var pathMonitor: NWPathMonitor?
     /// Local Network access is off for this app. macOS has no API to ask,
     /// but a browse it blocks waits with a policy-denied error.
     @Published private(set) var localNetworkDenied = false
@@ -303,6 +310,18 @@ final class SenderController: ObservableObject {
 
     init() {
         startBrowsing()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let onWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            Task { @MainActor in
+                guard let self, self.wantPeerToPeer == onWiFi else { return }
+                self.wantPeerToPeer = !onWiFi
+                Log.info("AWDL discovery \(onWiFi ? "off (on a Wi-Fi network)" : "on (no Wi-Fi network)")")
+                self.applyPeerToPeerWhenIdle()
+            }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
         usbWatcher = UsbmuxDeviceWatcher { [weak self] devices in
             self?.usbmuxDevices = devices
             self?.wiredDevicesChanged()
@@ -318,12 +337,34 @@ final class SenderController: ObservableObject {
         }
     }
 
+    /// Restart discovery with the new AWDL choice, but not under a live
+    /// session: a fresh browser's first results can be partial, and a
+    /// session whose service seems to vanish is ended.
+    private func applyPeerToPeerWhenIdle() {
+        guard browsingPeerToPeer != effectivePeerToPeer else { return }
+        guard !running else {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                self?.applyPeerToPeerWhenIdle()
+            }
+            return
+        }
+        browser?.cancel()
+        startBrowsing()
+    }
+
+    /// Debug override: defaults write local.extrascreen.mac.debug peerToPeerDisabled -bool YES
+    private var effectivePeerToPeer: Bool {
+        wantPeerToPeer && !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
+    }
+
     private func startBrowsing() {
         // TXT records carry the receiver's install id (new receivers).
         // includePeerToPeer (Apple extra screen app fork): also discover
         // receivers over AWDL, with no shared Wi-Fi network.
         let browseParams = NWParameters.tcp
-        browseParams.includePeerToPeer = true
+        browsingPeerToPeer = effectivePeerToPeer
+        browseParams.includePeerToPeer = browsingPeerToPeer
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_opensidecar._tcp", domain: nil), using: browseParams)
         browser.stateUpdateHandler = { [weak self, weak browser] state in
             DispatchQueue.main.async {

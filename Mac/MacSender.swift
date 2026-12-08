@@ -125,7 +125,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let override = UserDefaults.standard.integer(forKey: "maxPendingEncodes")
         if override > 0 { return override }   // A/B knob: -maxPendingEncodes N
         #endif
-        return 1
+        // Apple extra screen app fork: 2. Measured 2026-12-08 on the MacBook
+        // Air M1 (HEVC 2688x1240, 60 fps test pattern): with 1 slot the M1's
+        // 10-15 ms encodes skipped 4-31 frames per 5 s (visible judder); with
+        // 2 slots 0 skips, 59 fps, p95 +2 ms. (Upstream measured the opposite
+        // trade on an M5 Pro, whose encodes are much faster.)
+        return 2
     }
 
     // ── Outstanding send backpressure (maxPendingSends = 3) ──────────────────
@@ -2018,7 +2023,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         params.preferNoProxies = true
         // AWDL (Apple extra screen app fork): a Bonjour result seen only over
         // the peer-to-peer link must be dialable over it too.
-        params.includePeerToPeer = true
+        params.includePeerToPeer = !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -3204,7 +3209,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // which keeps the flow on the same link.
         let params = NWParameters.udp
         params.serviceClass = .interactiveVideo
-        params.includePeerToPeer = true
+        params.includePeerToPeer = !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
         let udp = NWConnection(host: host, port: udpPort, using: params)
         videoUDP = udp
         videoUDPPort = udpPort

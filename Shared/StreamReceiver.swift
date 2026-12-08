@@ -389,6 +389,7 @@ final class StreamReceiver: ObservableObject {
     func start(port: UInt16 = 9000) {
         self.port = port
         queue.async {
+            self.startPathMonitor()
             self.startListener()
             self.armLivenessTimers()
         }
@@ -404,6 +405,7 @@ final class StreamReceiver: ObservableObject {
             self.pingTimer?.cancel(); self.pingTimer = nil
             self.watchdogTimer?.cancel(); self.watchdogTimer = nil
             self.addrWatchTimer?.cancel(); self.addrWatchTimer = nil
+            self.pathMonitor?.cancel(); self.pathMonitor = nil
             self.pendingConnections.forEach { $0.cancel() }
             self.pendingConnections.removeAll()
         }
@@ -511,7 +513,7 @@ final class StreamReceiver: ObservableObject {
         stopCursorListener()
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
-        params.includePeerToPeer = true
+        params.includePeerToPeer = peerToPeerWanted
         params.serviceClass = .responsiveData
         let udp: NWListener
         do {
@@ -611,13 +613,53 @@ final class StreamReceiver: ObservableObject {
         applyCursor(obj)
     }
 
+    // MARK: - AWDL only when there is no Wi-Fi network
+
+    /// Measured 2026-12-08 (iPhone 11 Pro Max, router Wi-Fi): while this app
+    /// advertised over AWDL, the radio kept leaving the router's channel and
+    /// the worst 5% of frames took ~100 ms; without AWDL, ~47 ms (same median,
+    /// 0 loss). So AWDL is used only when the device is not on a Wi-Fi
+    /// network (café, train) — the case it exists for.
+    /// Queue-confined. Starts true so discovery works before the first path update.
+    private var peerToPeerWanted = true
+    /// What the running listeners were created with.
+    private var listenerPeerToPeer = true
+    private var pathMonitor: NWPathMonitor?
+
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let onWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            let wanted = !onWiFi
+            guard wanted != self.peerToPeerWanted else { return }
+            self.peerToPeerWanted = wanted
+            Log.info("AWDL \(wanted ? "on (no Wi-Fi network)" : "off (on a Wi-Fi network)")")
+            self.applyPeerToPeerWhenIdle()
+        }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
+    }
+
+    /// Recreate the listeners with the new AWDL choice, but never under a live
+    /// session (that would cut the picture); retry until the device is idle.
+    private func applyPeerToPeerWhenIdle() {
+        guard listenerPeerToPeer != peerToPeerWanted else { return }
+        guard connection == nil else {
+            queue.asyncAfter(deadline: .now() + 2) { [weak self] in self?.applyPeerToPeerWhenIdle() }
+            return
+        }
+        restartListener()
+    }
+
     // MARK: - UDP video channel
 
     private func startVideoListener() {
         stopVideoListener()
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
-        params.includePeerToPeer = true   // AWDL: works with no shared Wi-Fi network
+        params.includePeerToPeer = peerToPeerWanted   // AWDL: works with no shared Wi-Fi network
         params.serviceClass = .interactiveVideo
         let udp: NWListener
         do {
@@ -793,6 +835,7 @@ final class StreamReceiver: ObservableObject {
     }
 
     private func startListener() {
+        listenerPeerToPeer = peerToPeerWanted
         do {
             // noDelay matters most in THIS direction: touch events are tiny
             // packets, and Nagle would hold each one until the previous is
@@ -805,7 +848,7 @@ final class StreamReceiver: ObservableObject {
             // AWDL (Apple extra screen app fork): advertise and accept over the
             // peer-to-peer link too, so the Mac finds this device with no
             // shared Wi-Fi network (café, train) — the link AirDrop uses.
-            params.includePeerToPeer = true
+            params.includePeerToPeer = peerToPeerWanted
             listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: port)!)
         } catch {
             setStatus("Listener failed: \(error.localizedDescription)")
