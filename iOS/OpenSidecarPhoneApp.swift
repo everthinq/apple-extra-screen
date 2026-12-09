@@ -131,7 +131,7 @@ struct ReceiverScreen: View {
         .onChange(of: scenePhase) { phase in
             Log.info("scenePhase -> \(String(describing: phase))")
             switch phase {
-            case .active: model.sceneDidActivate()
+            case .active: model.sceneDidActivate(fromScenePhase: true)
             case .background: model.sceneDidBackground()
             default: break
             }
@@ -666,9 +666,20 @@ final class ReceiverModel: ObservableObject {
     private var lockedAt: Date?
     private static let lockBounceWindow: TimeInterval = 1.5
 
-    func sceneDidActivate() {
-        if let lockedAt, Date().timeIntervalSince(lockedAt) < Self.lockBounceWindow {
+    func sceneDidActivate(fromScenePhase: Bool = false) {
+        // Only the scenePhase bounce is filtered: an unlock notification is
+        // a real unlock, however quick.
+        if fromScenePhase, let lockedAt, Date().timeIntervalSince(lockedAt) < Self.lockBounceWindow {
             Log.info("scene active right after locking — ignored (lock animation)")
+            // A quick real unlock (which may send no unlock notification)
+            // is still active once the window ends: wake then.
+            let remaining = Self.lockBounceWindow - Date().timeIntervalSince(lockedAt)
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.05) { [weak self] in
+                guard let self, self.lockedAt == lockedAt,
+                      UIApplication.shared.applicationState == .active else { return }
+                Log.info("still active after the lock window — a real unlock")
+                self.sceneDidActivate()
+            }
             return
         }
         lockedAt = nil

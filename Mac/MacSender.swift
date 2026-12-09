@@ -296,28 +296,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Bonjour can't see (receivers also advertise over AWDL while idle).
     /// Queue-confined; the controller sets it via setDialPeerToPeer.
     private var dialPeerToPeer = true
-    /// A dial without AWDL failed: the router may list the device but block
-    /// traffic between clients (client isolation behind an mDNS gateway).
-    /// The next dial allows AWDL; cleared once a dial starts.
-    private var peerToPeerFallbackNextDial = false
-    private var lastDialUsedPeerToPeer = true
-
     func setDialPeerToPeer(_ allowed: Bool) {
         queue.async { self.dialPeerToPeer = allowed }
     }
 
-    /// The session rides AWDL but the router can reach the device now
-    /// (AWDL found it first): move to the router path once — AWDL measured
-    /// ~100 ms p95 and gets no auto TCP/UDP.
-    func leaveAWDL(for endpoint: NWEndpoint) {
-        queue.async { [weak self] in
-            guard let self, !self.stopped, self.pathUsesAWDL, case .tcp = self.transport else { return }
-            self.dialPeerToPeer = false
-            self.peerToPeerFallbackNextDial = false
-            Log.info("\(self.endpointName) rides AWDL but the router sees it — moving to the router path")
-            self.switchTransport(to: .tcp(endpoint))
-        }
-    }
     private var offeredVideoPort: Int?
     private var videoTransportSetting: String {
         if UserDefaults.standard.bool(forKey: "udpVideoDisabled") { return "tcp" }
@@ -1514,6 +1496,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.disconnectedSince = Date()
             self.connectionReady = false
             self.currentPathDirectLink = false   // the new transport re-classifies
+            self.pathUsesAWDL = false
             self.dialGeneration += 1   // a dial still in flight must not adopt
             self.connection?.cancel()
             self.connection = nil
@@ -2074,12 +2057,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         params.preferNoProxies = true
         // AWDL (Apple extra screen app fork): a Bonjour result seen only over
         // the peer-to-peer link must be dialable over it too.
-        let peerToPeer = (dialPeerToPeer || peerToPeerFallbackNextDial)
+        params.includePeerToPeer = dialPeerToPeer
             && !UserDefaults.standard.bool(forKey: "peerToPeerDisabled")
-        if peerToPeer, !dialPeerToPeer { Log.info("previous router dial failed — this dial allows AWDL") }
-        peerToPeerFallbackNextDial = false
-        lastDialUsedPeerToPeer = peerToPeer
-        params.includePeerToPeer = peerToPeer
         let conn = NWConnection(to: endpoint, using: params)
         connection = conn
         // A dial to a withdrawn Bonjour service (receiver asleep or app
@@ -2093,11 +2072,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, generation == self.dialGeneration, !self.stopped,
                   self.connection === conn, conn.state != .ready else { return }
             Log.info("dial timed out in \(conn.state) — redialing")
-            if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
             self.scheduleReconnect()
         }
         conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+            // A superseded dial's late state must not touch the current one.
+            guard let self, self.connection === conn else { return }
             switch state {
             case .ready:
                 self.becomeReady(conn)
@@ -2110,16 +2089,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // Dial-phase state: this connection never carried the
                 // session, so its failure says nothing about a cable —
                 // plain reconnect, under the grace/refusal rules.
-                if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
-                self.scheduleReconnect()
+                    self.scheduleReconnect()
             case .waiting(let error):
                 // On loopback there is no "path change" to wake us up again
                 // (e.g. a manual -host tunnel not started yet) — treat
                 // waiting as failure and poll by reconnecting.
                 Log.info("connection waiting: \(error) — will retry")
                 self.connectionReady = false
-                if !self.lastDialUsedPeerToPeer { self.peerToPeerFallbackNextDial = true }
-                // Read the queue-confined flag here (handler runs on queue),
+                    // Read the queue-confined flag here (handler runs on queue),
                 // not inside the detached status Task.
                 let text = self.awaitingWake
                     ? "\(self.endpointName) is asleep — reconnects when it wakes…"
@@ -2233,6 +2210,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func scheduleReconnect() {
         guard !stopped else { return }
+        pathUsesAWDL = false   // the next becomeReady classifies the new path
         if everConnected {
             if let since = disconnectedSince {
                 if Date().timeIntervalSince(since) > disconnectGraceSeconds {

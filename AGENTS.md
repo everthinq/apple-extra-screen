@@ -58,22 +58,22 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   one receiver at 60 fps is safe (PLAN.md, encoder budget).
 - **AWDL only where needed** (measured 2026-12-08: AWDL activity on either
   device pulls the radio off the router channel → worst 5% of frames ~100 ms
-  instead of ~25 ms). Receiver: advertises over AWDL while idle (≥ 3 s, so a
-  Mac behind client-isolated Wi-Fi still finds it), when it has no Wi-Fi
-  network, or while its session rides AWDL; a session on the router/cable
-  re-advertises the TCP listener without AWDL (only TCP — the UDP listeners own
-  live flows; waits for `.cancelled`, else EADDRINUSE). Mac: an AWDL browser
-  runs while idle, when the Mac has no Wi-Fi interface, or while a session
-  rides AWDL. `discovered` = router list + devices only AWDL found (never the
-  AWDL list alone); a Wi-Fi dial may use AWDL (`dialPeerToPeer`) only for a
-  device the router list lacks, or right after a router dial failed (client
-  isolation behind an mDNS gateway); a session that lands on AWDL while the
-  router sees the device moves to the router path once (`leaveAWDL`).
-  Receiver: `listening` gates every listener restart — false while
-  asleep/stopped (a locked phone must never accept the Mac's wake retries);
-  a session in `.waiting` (Wi-Fi roam) still counts as a session. iOS 27
-  bounces the scene to active ~0.1 s after a lock: ignored for 1.5 s. AWDL detection = peer scoped `%awdl*`
-  (`MacSender.isAWDL`), not interface order.
+  instead of ~25 ms). Receiver advertises over AWDL only when it has no Wi-Fi
+  interface; listeners are recreated with a new choice only when no session or
+  handshake can be cut (a connection non-ready > 5 s counts as dead). Mac: an
+  AWDL browser runs while idle, when the Mac has no Wi-Fi interface, or while a
+  session rides AWDL. `discovered` = router list + devices only AWDL found
+  (never the AWDL list alone); a Wi-Fi dial may use AWDL (`dialPeerToPeer`)
+  only for a device the router list lacks. AWDL detection = peer scoped
+  `%awdl*` (`MacSender.isAWDL`). **Client-isolated café Wi-Fi is deliberately
+  not supported** (owner uses the cable there): idle AWDL advertising, a
+  router-dial → AWDL fallback and AWDL → router migration were built and
+  removed 2026-12-09 after two review rounds of edge cases — don't re-add.
+  Receiver: `listening` gates every listener restart (false while
+  asleep/stopped: a locked phone must never accept the Mac's wake retries);
+  an activation during a sleep close re-arms after it. iOS 27 bounces the
+  scene to active ~0.1 s after a lock: scenePhase activations within 1.5 s are
+  ignored, re-checked when the window ends (quick real unlock).
 - **No UDP video over AWDL**: the receiver gets the datagrams but its replies
   (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.
 - **Adaptive TCP/UDP on Wi-Fi (the owner wants it adaptive — don't hard-wire a mode).**

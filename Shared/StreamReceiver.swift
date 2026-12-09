@@ -425,7 +425,12 @@ final class StreamReceiver: ObservableObject {
     /// or enterSleep deliberately took it down on lock).
     func ensureListening() {
         queue.async {
-            guard !self.listenerHealthy else { return }
+            // A sleep/stop close still waiting for its goodbye send would
+            // tear the fresh listener down right after: re-arm after it.
+            if self.closing { self.rearmAfterClose = true; return }
+            // A TCP-only restart in flight brings the listener back itself;
+            // a full restart now would cut live UDP flows.
+            guard !self.listenerHealthy, !self.readvertiseInFlight else { return }
             Log.info("listener not healthy — restarting")
             self.restartListener()
         }
@@ -473,9 +478,16 @@ final class StreamReceiver: ObservableObject {
                      status: "Closed", completion: completion)
     }
 
+    /// closeSession is waiting for its goodbye send (up to 1 s).
+    private var closing = false
+    /// ensureListening arrived during that wait.
+    private var rearmAfterClose = false
+
     private func closeSession(announcing type: String, status: String,
                               completion: (() -> Void)?) {
         queue.async {
+            self.closing = true
+            self.rearmAfterClose = false
             var finished = false
             let finish = { [weak self] in
                 guard let self, !finished else { return }
@@ -492,6 +504,13 @@ final class StreamReceiver: ObservableObject {
                 self.stopVideoListener()
                 self.setConnected(false)
                 self.setStatus(status)
+                self.closing = false
+                if self.rearmAfterClose {
+                    // The app came back while the goodbye was in flight.
+                    self.rearmAfterClose = false
+                    Log.info("re-activated during close — listening again")
+                    self.restartListener()
+                }
                 completion?()
             }
             guard let conn = self.connection, conn.state == .ready else {
@@ -523,7 +542,7 @@ final class StreamReceiver: ObservableObject {
         stopCursorListener()
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
-        params.includePeerToPeer = true   // see startVideoListener
+        params.includePeerToPeer = peerToPeerWanted
         params.serviceClass = .responsiveData
         let udp: NWListener
         do {
@@ -623,34 +642,36 @@ final class StreamReceiver: ObservableObject {
         applyCursor(obj)
     }
 
-    // MARK: - AWDL: while idle, or when there is no Wi-Fi network
+    // MARK: - AWDL only when there is no Wi-Fi network
 
     /// Measured 2026-12-08 (iPhone 11 Pro Max, router Wi-Fi): while this app
-    /// advertised over AWDL during a session, the radio kept leaving the
-    /// router's channel and the worst 5% of frames took ~100 ms; without AWDL
-    /// ~47 ms. So during a session on the router (or the cable) the listener
-    /// drops AWDL. While idle it advertises over AWDL too, so a Mac that
-    /// can't reach this device through the router (client-isolated café
-    /// Wi-Fi, different networks) still finds it; the Mac dials AWDL only for
-    /// a device its router browser can't see. Off Wi-Fi, AWDL is always on.
-    /// Queue-confined.
+    /// advertised over AWDL, the radio kept leaving the router's channel and
+    /// the worst 5% of frames took ~100 ms; without AWDL ~47 ms. So AWDL is
+    /// used only when the device has no Wi-Fi network at all (train, phone
+    /// hotspot off) — the case test C covers. Client-isolated café Wi-Fi is
+    /// deliberately not handled (the owner uses the cable there; the extra
+    /// machinery kept producing edge cases, dropped 2026-12-09).
+    /// Listeners are recreated with a new choice only when no session can be
+    /// cut. Queue-confined.
     private var peerToPeerWanted = true
-    /// What the running TCP listener was created with.
+    /// What the running listeners were created with.
     private var listenerPeerToPeer = true
     private var pathMonitor: NWPathMonitor?
-    private var onWiFiNetwork = false
-    /// Idle since (no live session); distantPast at start = idle "for long".
-    private var idleSince: Date? = .distantPast
     private var peerToPeerLoopGeneration = 0
-    private static let idleBeforePeerToPeer: TimeInterval = 3
     /// True while this receiver is meant to accept connections: set by
     /// startListener, cleared when closeSession takes the listeners down
     /// (sleep, stop). Nothing may bring a listener back while it's false —
     /// a locked device must not accept the Mac's wake retries.
     private var listening = false
-    /// A TCP-only listener swap waiting for the old listener's .cancelled.
+    /// A TCP-only listener restart (after a listener failure under a
+    /// session) waiting for the old listener's .cancelled.
     private var readvertiseToken = 0
     private var readvertiseInFlight = false
+    /// When the current connection stopped being .ready (nil while ready).
+    private var connectionNotReadySince: Date?
+    /// A connection stuck non-ready this long (phone left the Wi-Fi) no
+    /// longer counts as a session: nothing live is left to protect.
+    private static let deadSessionAfter: TimeInterval = 5
 
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }
@@ -658,15 +679,19 @@ final class StreamReceiver: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             // Any Wi-Fi interface up, not just the primary route.
-            self.onWiFiNetwork = path.status == .satisfied
+            let onWiFi = path.status == .satisfied
                 && path.availableInterfaces.contains { $0.type == .wifi }
-            self.updatePeerToPeer()
+            let wanted = !onWiFi
+            guard wanted != self.peerToPeerWanted else { return }
+            self.peerToPeerWanted = wanted
+            Log.info("AWDL \(wanted ? "on (no Wi-Fi network)" : "off (on a Wi-Fi network)")")
+            self.applyPeerToPeerWhenIdle()
         }
         monitor.start(queue: queue)
         pathMonitor = monitor
-        idleSince = .distantPast
-        // One loop per start(); stop() ends it (pathMonitor == nil) and a
-        // later start() supersedes any leftover by generation.
+        // One loop per start() retries a pending change until no session can
+        // be cut; stop() ends it (pathMonitor == nil), a later start()
+        // supersedes a leftover by generation.
         peerToPeerLoopGeneration &+= 1
         let generation = peerToPeerLoopGeneration
         let q = queue   // captured alone: the loop must not keep self alive
@@ -674,7 +699,7 @@ final class StreamReceiver: ObservableObject {
             q.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self, self.pathMonitor != nil,
                       self.peerToPeerLoopGeneration == generation else { return }
-                self.updatePeerToPeer()
+                self.applyPeerToPeerWhenIdle()
                 tick()
             }
         }
@@ -687,17 +712,25 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// A session exists, even if momentarily .waiting/.preparing (Wi-Fi
-    /// roam): its UDP flows must survive, so it is never "idle".
+    /// roam): its UDP flows must survive — unless it has been non-ready for
+    /// `deadSessionAfter` (the network it rode is gone).
     private var hasSession: Bool {
         guard let conn = connection else { return false }
         if case .cancelled = conn.state { return false }
-        return !Self.isFailed(conn.state)
+        if Self.isFailed(conn.state) { return false }
+        if conn.state == .ready { connectionNotReadySince = nil; return true }
+        let since = connectionNotReadySince ?? Date()
+        connectionNotReadySince = since
+        return Date().timeIntervalSince(since) < Self.deadSessionAfter
     }
 
-    private var sessionOnAWDL: Bool {
-        guard let path = connection?.currentPath else { return false }
-        if let remote = path.remoteEndpoint, "\(remote)".contains("%awdl") { return true }
-        return path.availableInterfaces.first?.name.hasPrefix("awdl") == true
+    /// Recreate the listeners with the new AWDL choice once nothing can be
+    /// cut (no session, no handshake in progress); the 1 s loop retries.
+    private func applyPeerToPeerWhenIdle() {
+        guard pathMonitor != nil, listening, !readvertiseInFlight,
+              listenerPeerToPeer != peerToPeerWanted,
+              !hasSession, pendingConnections.isEmpty else { return }
+        restartListener()
     }
 
     /// Replace only the TCP listener, once the old one has let go of the
@@ -721,35 +754,13 @@ final class StreamReceiver: ObservableObject {
         old.cancel()
     }
 
-    private func updatePeerToPeer() {
-        guard pathMonitor != nil, listening, !readvertiseInFlight else { return }
-        let now = Date()
-        if hasSession { idleSince = nil } else if idleSince == nil { idleSince = now }
-        let idleLongEnough = idleSince.map { now.timeIntervalSince($0) >= Self.idleBeforePeerToPeer } ?? false
-        let wanted = !onWiFiNetwork || idleLongEnough || sessionOnAWDL
-        if wanted != peerToPeerWanted {
-            peerToPeerWanted = wanted
-            Log.info("AWDL \(wanted ? "on" : "off") (wifi=\(onWiFiNetwork) idle=\(idleLongEnough) awdlSession=\(sessionOnAWDL))")
-        }
-        guard listenerPeerToPeer != wanted, pendingConnections.isEmpty else { return }
-        if !hasSession {
-            if idleLongEnough || !onWiFiNetwork { restartListener() }   // nothing to cut
-        } else if !wanted {
-            // Live session on the router or cable: re-advertise without AWDL.
-            // Only the TCP listener: the accepted TCP session is independent
-            // of it, while the UDP listeners own the live cursor/video flows.
-            Log.info("session not on AWDL — re-advertising without it")
-            readvertiseTCPListener()
-        }
-    }
-
     // MARK: - UDP video channel
 
     private func startVideoListener() {
         stopVideoListener()
         let params = NWParameters.udp
         params.allowLocalEndpointReuse = true
-        params.includePeerToPeer = true   // AWDL sessions need it; no Bonjour advertising here (verify p95 on router Wi-Fi stays ~25-30 ms)
+        params.includePeerToPeer = peerToPeerWanted   // AWDL: works with no shared Wi-Fi network
         params.serviceClass = .interactiveVideo
         let udp: NWListener
         do {

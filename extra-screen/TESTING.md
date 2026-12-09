@@ -111,7 +111,7 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - Hypothesis: big frame bursts at high bitrate queue on Wi-Fi. ⏰ NEXT: clean A/B at equal content, then pacing (spread a frame's datagrams) + delay-based adaptive bitrate (PLAN.md).
 - Uncommitted: test-C discovery fix (two browsers) + TCP on AWDL.
 
-- 🔧 2026-12-09 00:24 FIX (uncommitted): capture re-attached 3× (3 freezes) after every display start/rotation/quality change — SCK height 620.0000000000001 vs 620.0 compared exactly (CaptureSourceCheck, upstream #391). Now ±0.5 pt; verified 0 re-attaches after restart. Other occasional freezes: cause not found yet (no log events on Mac or phone; network fine at those moments).
+- 🔧 2026-12-09 00:24 FIX (commit d4da4f9): capture re-attached 3× (3 freezes) after every display start/rotation/quality change — SCK height 620.0000000000001 vs 620.0 compared exactly (CaptureSourceCheck, upstream #391). Now ±0.5 pt; verified 0 re-attaches after restart. Other occasional freezes: cause not found yet (no log events on Mac or phone; network fine at those moments).
 
 - ✅ 2026-12-09 00:44 Wi-Fi, Safari 60 fps video, Balanced: **59–60 fps steady, 0–1 hitches, 0 stalls, e2e p50 25 / p95 28–32 ms, 0 skips**. The 45–55 fps before was Chrome dropping frames itself (Stats for nerds "Dropped frames" rose on the MacBook screen too). Use Safari for video.
 
@@ -123,17 +123,22 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - ❌ Tried (01:25) and REVERTED (01:33): Mac UDP pacing (24 datagrams/ms) + phone keyframe guards. Loss stayed (~316 NACKs / 24 lost per switch) and the user saw 10 s and ~60 s freezes (Mac log silent 01:28:38–01:29:41). Back to commit 26dcca5 behaviour.
 - Next idea (unverified): loss on big keyframes may be the iPhone not draining its UDP socket fast enough (receive on the same queue as decoding) — measure before fixing. Simplest mitigation: Quality Balanced (smaller keyframes).
 
-## Auto TCP/UDP (2026-12-09 01:52, uncommitted)
+## Auto TCP/UDP (2026-12-09 01:52, commit 51ecf9e)
 - `Mac/TransportPolicy.swift`: Wi-Fi starts on TCP; 2 bad 5 s windows (e2e95 > 60 ms, ≥3 stalls or ≥5 net drops) → UDP; 60 s clean UDP (0 lost, 0 stalls, e2e95 < 40) → TCP; ≥30 s between switches; static windows (fps < 10) ignored. Override: `defaults write local.extrascreen.mac.debug videoTransport udp|tcp|auto`.
 - Live test with `networkQuality` flooding Wi-Fi (01:52:16–48): TCP e2e95 43 → 62 → **209 ms** → switched to UDP at 01:52:29 → UDP 48/41 ms during the flood, 27–31 after → back to TCP at 01:53:45. ✅
 
-## Review fixes (2026-12-09 02:00-02:28, uncommitted)
+## Review fixes (2026-12-09 02:00-02:28, commit 6f584e5)
 - 10 review findings fixed (5 s stats totals, discovery union, AWDL advertise while idle + TCP-only re-advertise, AWDL detection by %awdl scope, receiver stop/retry loop, UDP back-off, per-session policy, Ethernet+Wi-Fi Mac, doc comment, launch restart).
 - Recalibrated from live data: stalls per 5 s are 0-9 on clean Wi-Fi (content) → stalls count only with e2e95 > 40; first 2 windows of a session ignored (startup e2e95 70-90 caused a false switch).
 - Live: re-advertise keeps the session (p95 26-28 ms on TCP); flood 02:26:38 → UDP at 02:26:52 (TCP p95 140) → UDP 30-50 ms → back to TCP 02:28:08. ✅
 - Not tested live: client-isolated / different-network Wi-Fi discovery (needs a second network).
 
-## Review #2 fixes (2026-12-09 02:30-02:47, uncommitted)
+## Review #2 fixes (2026-12-09 02:30-02:47, commit 5a6128e)
 - 9 findings fixed (receiver `listening` gate for sleep/stop, roam keeps session, swap/retry races, tick retain, stats reset; Mac leaveAWDL, AWDL fallback after a failed router dial, queue-confined dialPeerToPeer).
 - Live lock test found an UPSTREAM bug: iOS 27 reports the scene active 0.14 s after locking → listener re-armed → Mac reconnected to a locked phone. Fixed (ignore activations within 1.5 s of the lock signal).
 - Live: p95 27 ms on router Wi-Fi; lock → Mac display down, stayed dark 80 s; unlock → reconnected in 2 s. After an app restart the Mac fell back to AWDL (router dial failed), landed on awdl0, and moved to en0 4 s later. ✅
+
+## Review #3 (2026-12-09 ~03:00)
+- Café / client-isolated Wi-Fi support DROPPED (owner uses the cable there): no idle AWDL advertising, no router→AWDL dial fallback, no AWDL→router migration. Back to: phone AWDL only with no Wi-Fi interface (test C).
+- Fixed: quick unlock within 1.5 s (unlock notification bypasses the bounce filter; scenePhase bounce re-checked when the window ends); a connection non-ready > 5 s no longer counts as a session; activation during a sleep close re-arms after it; ensureListening skips during a TCP-only restart; superseded dial states ignored; pathUsesAWDL cleared on reconnect.
+- Live: Wi-Fi p95 29-31 ms; lock 21 s → reconnect 3 s after unlock; quick lock 2.2 s → reconnect 3 s after unlock. ✅
