@@ -3002,7 +3002,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard connectionReady, let encoder = audioEncoder,
               let format = sampleBuffer.formatDescription.map({ AVAudioFormat(cmAudioFormatDescription: $0) }),
               let pcm = Self.pcmBuffer(from: sampleBuffer, format: format) else { return }
-        sendAudioPCM(pcm, encoder: encoder)
+        // SCK buffers can exceed one AAC frame; see AudioEncoder.slices.
+        for part in AudioEncoder.slices(of: pcm) { sendAudioPCM(part, encoder: encoder) }
     }
 
     /// On `audioQueue`: encode PCM (from SCK or the tap) and put it on the wire.
@@ -3026,7 +3027,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let backedUp = pendingSends >= maxPendingSends
         pipelineLock.unlock()
         if backedUp {
-            audioDropsThisWindow += 1
+            // Counters live on `queue` (read and reset by the stats handler).
+            queue.async { [weak self] in self?.audioDropsThisWindow += 1 }
             return
         }
 

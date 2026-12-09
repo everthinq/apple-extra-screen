@@ -45,6 +45,17 @@ final class AudioPlayer {
     /// Packets handed to the player node and not yet consumed by it. See
     /// `maxScheduled` — this is the backpressure that paces playback.
     private var scheduled = 0
+    /// Bumped by stop()/flush(): player.stop() fires the completion of every
+    /// buffer still scheduled, and those must not decrement the fresh count
+    /// (they would leave it too low, letting extra buffers — latency — pile
+    /// up in the node for the rest of the session).
+    private var scheduleGeneration = 0
+    /// When the last packet arrived (uptime s). The drain timer runs only
+    /// while audio flows: it starts on the first packet and stops after
+    /// `idleStopSeconds` with nothing to play, so a session without sound
+    /// does not wake the CPU 100 times a second.
+    private var lastEnqueueAt: TimeInterval = 0
+    private static let idleStopSeconds: TimeInterval = 2
     private var decodeFailures = 0
     private var loggedFirstPlayback = false
     private var loggedDryStatus = false
@@ -64,7 +75,7 @@ final class AudioPlayer {
             self.running = true
             self.buffer.reset()
             self.scheduled = 0
-            self.startDrainTimer()
+            self.scheduleGeneration &+= 1
         }
     }
 
@@ -85,6 +96,7 @@ final class AudioPlayer {
             self.running = false
             self.drainTimer?.cancel()
             self.drainTimer = nil
+            self.scheduleGeneration &+= 1
             self.player.stop()
             if self.engine.isRunning { self.engine.stop() }
             self.buffer.reset()
@@ -104,6 +116,7 @@ final class AudioPlayer {
             guard let self else { return }
             self.buffer.reset()
             self.scheduled = 0
+            self.scheduleGeneration &+= 1
             self.player.stop()
             if self.engine.isRunning { self.player.play() }
         }
@@ -115,6 +128,8 @@ final class AudioPlayer {
         queue.async { [weak self] in
             guard let self, self.running else { return }
             self.buffer.enqueue(packet)
+            self.lastEnqueueAt = ProcessInfo.processInfo.systemUptime
+            if self.drainTimer == nil { self.startDrainTimer() }
         }
     }
 
@@ -174,6 +189,12 @@ final class AudioPlayer {
 
     private func drain() {
         guard running else { return }
+        if buffer.depth == 0, scheduled == 0,
+           ProcessInfo.processInfo.systemUptime - lastEnqueueAt > Self.idleStopSeconds {
+            drainTimer?.cancel()   // nothing arriving: sleep until the next packet
+            drainTimer = nil
+            return
+        }
         while scheduled < Self.maxScheduled {
             guard let packet = buffer.dequeue() else { return }
             play(packet)
@@ -197,14 +218,22 @@ final class AudioPlayer {
                      + "\(pcm.format.channelCount)ch, engine running=\(engine.isRunning) "
                      + "volume=\(player.volume) muted=\(isMuted)")
         }
-        if isMuted { return }   // decoded and dequeued, just not heard
+        // Muted = scheduled at volume 0, not skipped: skipping left nothing
+        // to pace `drain`, which then emptied the buffer every tick and
+        // counted each empty dequeue as an underrun, ratcheting the buffer
+        // target (= latency) up for the rest of the session.
+        player.volume = isMuted ? 0 : 1
         // The completion handler is the pacing signal: it fires when the engine
         // has consumed this buffer, which is what lets `drain` pull the next
         // one at the hardware's rate instead of a timer's.
         scheduled += 1
+        let generation = scheduleGeneration
         player.scheduleBuffer(pcm) { [weak self] in
             guard let self else { return }
-            self.queue.async { self.scheduled = max(0, self.scheduled - 1) }
+            self.queue.async {
+                guard generation == self.scheduleGeneration else { return }
+                self.scheduled = max(0, self.scheduled - 1)
+            }
         }
         if !player.isPlaying { player.play() }
     }

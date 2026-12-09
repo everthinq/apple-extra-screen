@@ -15,3 +15,12 @@ or by hand). Download the `LegacyPadDisplay-ipa` artifact, then sign and
 install it with Impactor (free Apple ID). After editing `iOS/project.yml`,
 regenerate with `env -u DEVELOPMENT_TEAM xcodegen generate` in `iOS/` (keeps
 the team id out of the committed project).
+
+## License
+
+The original app (cuongpham1) is MIT — see `LICENSE`. The audio files copied
+from this repo's `../Shared/` (`FrameCodec.swift`, `AudioPacket.swift`,
+`AudioJitterBuffer.swift`, `AudioPlayer.swift`) are OpenDisplay code under
+GPL-3.0, like the rest of this repository, so the app as built from this folder
+(0.2.0+) is distributed under GPL-3.0. The MIT notice still applies to the
+original files.

@@ -32,6 +32,12 @@ final class AudioEncoder {
     @discardableResult
     func prepare(for format: AVAudioFormat) -> Bool {
         if let sourceFormat, sourceFormat == format, converter != nil { return true }
+        // Staging (`append`/`copy`) works on float samples only.
+        guard format.commonFormat == .pcmFormatFloat32 else {
+            Log.info("audio: unsupported PCM format \(format) — audio disabled")
+            self.converter = nil
+            return false
+        }
 
         var description = AudioStreamBasicDescription(
             mSampleRate: format.sampleRate,
@@ -117,13 +123,38 @@ final class AudioEncoder {
                       at destinationOffset: AVAudioFrameCount, count: AVAudioFrameCount,
                       sourceOffset: AVAudioFrameCount = 0) {
         guard let src = source.floatChannelData, let dst = destination.floatChannelData else { return }
-        let channels = Int(source.format.channelCount)
+        // Interleaved: one buffer holds every channel (stride = channels) and
+        // only floatChannelData[0] is valid. Deinterleaved: one per channel.
+        let buffers = source.format.isInterleaved ? 1 : Int(source.format.channelCount)
         let stride = source.stride            // 1 when deinterleaved
-        for channel in 0..<channels {
+        for channel in 0..<buffers {
             let from = src[channel].advanced(by: Int(sourceOffset) * stride)
             let to = dst[channel].advanced(by: Int(destinationOffset) * stride)
             to.update(from: from, count: Int(count) * stride)
         }
+    }
+
+    /// `encode` emits at most one 1024-sample frame per call and carries the
+    /// rest, so callers must feed chunks of ≤ 1024 frames or the carry (=
+    /// delay) grows without bound. Float PCM only (see `prepare`).
+    static func slices(of pcm: AVAudioPCMBuffer) -> [AVAudioPCMBuffer] {
+        guard pcm.frameLength > framesPerPacket, let src = pcm.floatChannelData else { return [pcm] }
+        let buffers = pcm.format.isInterleaved ? 1 : Int(pcm.format.channelCount)
+        let stride = pcm.stride
+        var parts: [AVAudioPCMBuffer] = []
+        var offset: AVAudioFrameCount = 0
+        while offset < pcm.frameLength {
+            let count = min(framesPerPacket, pcm.frameLength - offset)
+            guard let part = AVAudioPCMBuffer(pcmFormat: pcm.format, frameCapacity: count),
+                  let dst = part.floatChannelData else { break }
+            part.frameLength = count
+            for b in 0..<buffers {
+                dst[b].update(from: src[b].advanced(by: Int(offset) * stride), count: Int(count) * stride)
+            }
+            parts.append(part)
+            offset += count
+        }
+        return parts
     }
 
     /// One encoded packet, or nil when this buffer produced no output.
@@ -186,7 +217,11 @@ final class AudioEncoder {
         // samples to work with — sending those produced a stream of 6-byte
         // payloads that failed to decode on every single packet. Drop them
         // rather than putting undecodable audio on the wire.
-        guard out.byteLength >= 16 else { return nil }
+        // Fork: staging now always hands the converter whole 1024-sample
+        // frames, so those stubs can't happen — and a floor of 16 bytes also
+        // dropped real frames of digital silence (a few bytes each), leaving
+        // the receiver to underrun and grow its buffer at every pause.
+        guard out.byteLength > 0 else { return nil }
         let data = Data(bytes: out.data, count: Int(out.byteLength))
 
         // Flag the config on the first packet after a (re)configuration so a

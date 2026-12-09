@@ -253,29 +253,9 @@ final class SystemAudioTap {
         return out
     }
 
-    /// AudioEncoder emits at most one 1024-sample AAC frame per call and
-    /// carries the rest, so chunks above 1024 would let its backlog (= delay)
-    /// grow without bound. Slices of ≤ 1024 keep the carry under one frame.
-    /// `pcm` is deinterleaved float here (the converter guarantees it).
+    /// Slices of ≤ 1024 frames keep AudioEncoder's carry under one frame.
     private func emitInSlices(_ pcm: AVAudioPCMBuffer) {
-        let slice: AVAudioFrameCount = 1024
-        guard pcm.frameLength > slice, let src = pcm.floatChannelData else {
-            onPCM(pcm)
-            return
-        }
-        let channels = Int(pcm.format.channelCount)
-        var offset: AVAudioFrameCount = 0
-        while offset < pcm.frameLength {
-            let count = min(slice, pcm.frameLength - offset)
-            guard let part = AVAudioPCMBuffer(pcmFormat: pcm.format, frameCapacity: count),
-                  let dst = part.floatChannelData else { return }
-            part.frameLength = count
-            for channel in 0..<channels {
-                dst[channel].update(from: src[channel].advanced(by: Int(offset)), count: Int(count))
-            }
-            onPCM(part)
-            offset += count
-        }
+        AudioEncoder.slices(of: pcm).forEach(onPCM)
     }
 
     // MARK: - Core Audio helpers

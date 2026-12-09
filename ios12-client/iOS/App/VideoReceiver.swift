@@ -1,10 +1,11 @@
 // VideoReceiver.swift
 //
 // A minimal iOS-12-compatible receiver for the "OpenDisplay"-style wire
-// protocol (see https://github.com/peetzweg/opendisplay). It does NOT
-// contain any code copied from that project -- it is a clean-room
-// implementation of the same *publicly documented* framing/JSON contract,
-// written so it can talk to an unmodified OpenDisplay Mac app.
+// protocol (see https://github.com/peetzweg/opendisplay). This file began
+// as a clean-room implementation of the publicly documented framing/JSON
+// contract (cuongpham1, MIT). Since 0.2.0 (the apple-extra-screen fork) it
+// routes frames through FrameCodec and plays audio with AudioPlayer, which
+// ARE copied from OpenDisplay (GPL-3.0) -- see ../../README.md, License.
 //
 // Wire format observed from the Mac sender:
 //   [4-byte big-endian length][payload]
@@ -112,6 +113,7 @@ final class VideoReceiver {
             self.connection?.cancel()
             self.connection = nil
             self.audioPlayer.stop()   // the engine may have been interrupted while backgrounded
+            self.setConnected(false)  // the dropped connection's .cancelled is ignored now
             self.listener?.cancel()
             self.listener = nil
             self.resetStreamState()
@@ -165,7 +167,10 @@ final class VideoReceiver {
                     self.setConnected(true)
                     self.sendHello(on: conn)
                 case .failed, .cancelled:
-                    if self.connection === conn { self.audioPlayer.stop() }
+                    // A replaced connection's late .cancelled must not mark the
+                    // live one as disconnected (or stop its audio).
+                    guard self.connection === conn else { return }
+                    self.audioPlayer.stop()
                     self.setConnected(false)
                 default:
                     break
@@ -201,6 +206,7 @@ final class VideoReceiver {
                Date().timeIntervalSince(self.lastDataReceived) > 6 {
                 conn.cancel()
                 self.connection = nil
+                self.audioPlayer.stop()   // its .cancelled is ignored once connection is nil
                 self.setConnected(false)
             }
             self.scheduleWatchdog()

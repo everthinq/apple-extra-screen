@@ -237,10 +237,12 @@ final class SenderController: ObservableObject {
         }
     }
 
-    func applyAudioOutput() {
+    func applyAudioOutput(from old: AudioOutput) {
         if SystemAudioTap.isSupported {
             sessions.forEach { $0.sender.audioRoutingChanged() }
-        } else {
+        } else if (old == .mac) != (audioOutput == .mac) {
+            // Without taps, Both and Device are the same SCK capture: only a
+            // change to or from Mac needs the capture restart.
             restartAll()
         }
     }
@@ -1246,7 +1248,7 @@ struct ContentView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: controller.audioOutput) { controller.applyAudioOutput() }
+                    .onChange(of: controller.audioOutput) { old, _ in controller.applyAudioOutput(from: old) }
                     Text("Device = sound only on the iPhone/iPad (Mac muted while it's connected; needs macOS 14.2+, otherwise like Both); Both = Mac and device. Needs a receiver with audio support; on others the Mac keeps its sound.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
