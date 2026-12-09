@@ -150,9 +150,9 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 ## Upstream PR work (paused 2026-12-09 ~03:50)
 - Lock-bounce fix opened upstream as peetzweg/opendisplay#562 (PR build passed both lock tests 12-09; fork app reinstalled).
 
-## Sound: Mac / Both / Device (2026-12-09 16:52–16:59, iPhone 11 Pro Max, uncommitted)
+## Sound: Mac / Both / Device (2026-12-09 16:52–16:59, iPhone 11 Pro Max, commit a78ae76)
 - Build: upstream audio PR #274 (typed frames pv 4, AAC 48 kHz stereo 128 kbps) + fork picker "Sound plays on" in the Mac panel (under Quality); Core Audio tap, macOS asks once for system-audio recording.
 - ✅ Both: Mac + iPhone play. ✅ Device: Mac silent, iPhone plays. ✅ Mac: back to Mac only. ✅ Lock the iPhone in Device → Mac sound back within ~2 s (tap stops 1.5 s after the receiver is gone).
 - Log: ~47 audio packets/s, 0–7 underruns per 5 s, buffer target 6–8 packets, avSkew ≈ −20 ms (sound slightly ahead of the picture); kept working across USB → Wi-Fi and TCP → UDP video.
 - ⏰ TODO: **Both is out of sync** — the iPhone lags the Mac by its jitter buffer + network (≈ 0.1–0.2 s). Fix idea: in Both, mute the Mac too and play the tapped audio locally, delayed by the receiver's aE2e50 + buffer.
-- iPad Air 1 (iOS 12 client): no audio support; the Mac keeps its sound when only it is connected.
+- ✅ iPad Air 1 (2026-12-09 17:10, iOS 12 app 0.2.0, commit f7d9cb0): `framing: tagged (receiver pv 4)`, Device mode plays on the iPad, Mac silent; back to Mac OK. Install: download the `LegacyPadDisplay-ipa` artifact from the "Build iOS 12 IPA" workflow → Impactor (Auto Refresh only). Lock in Device → Mac sound back after ~5–7 s (no `sleeping` from the old app, on purpose).

@@ -127,14 +127,14 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
 - Logs on the Mac: `~/Library/Logs/Extra Screen Dev/opendisplay.log` (grep `video channel`).
 
 ## iPad Air 1 (iOS 12) — separate client
-- Lives in `../ios12-client` (github.com/cuongpham1/ipad-iphone-second-monitor-ios12-free, MIT).
+- Lives in **`ios12-client/`** in this repo (from github.com/cuongpham1/ipad-iphone-second-monitor-ios12-free v0.1.1, MIT; `../ios12-client` is the old clone). 0.2.0 adds sound (pv 4; audio files are copies of `Shared/` — keep in sync). Built by `.github/workflows/build-ios12-ipa.yml` (Xcode 16, artifact `LegacyPadDisplay-ipa`); install with Impactor. Regenerate its project with `env -u DEVELOPMENT_TEAM xcodegen generate`.
 - Xcode 27 can't target iOS 12; build it with Xcode 16 on GitHub Actions
   (`macos-15` runner, its `build-ipa.yml`). No async/await in that target.
 - It works with this sender over TCP today. Porting the UDP path + AWDL to it
   is the next build step after the iPhone results.
 
 ## Not built yet
-- Sound in sync between Mac and device in "Both" (device lags by its jitter buffer + network). Audio in the iOS 12 client.
+- Sound in sync between Mac and device in "Both" (device lags by its jitter buffer + network).
 - Delay-based bitrate adaptation / pacing on Wi-Fi (the UDP path sends at the
   fixed preset bitrate and has no congestion back-off).
 - UDP + AWDL in the iOS 12 client. Hardware-measured numbers for anything.
