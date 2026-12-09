@@ -3,13 +3,16 @@
 Status (2026-11-30): research only. No iMac bought yet. Nothing built.
 **2026-12-09 (later): iPhone tests A–F done + adaptive TCP/UDP on Wi-Fi + two code-review rounds fixed (switching recalibrated on live 5 s data; lock/unlock verified live; review #3: café Wi-Fi support dropped, simple AWDL rule kept); next = iPad Air 1.**
 
-## ✅ Upstream PR opened (2026-12-09 10:20) — iOS 27 lock bounce
+## ✅ Upstream PR open (2026-12-09) — iOS 27 lock bounce · NEXT = iPad Air 1
 
 - PR: https://github.com/peetzweg/opendisplay/pull/562 (from everthinq:fix/ios-lock-bounce, worktree ../pr-lock, commit 3a0723e).
 - Hardware test on the PR build (USB): both lock tests passed — bounce ignored at +0.16 s, Mac stayed asleep while locked, reconnected on unlock.
 - Review round 1 (4 findings) fixed in commit bd0a8d1 (protected-data gate, systemUptime window, unlock clears lock); re-tested on hardware, PR body updated.
-- Fork now uses the same code: iOS/LockBounce.swift + tests copied, lock section of OpenSidecarPhoneApp.swift identical to the PR (12-09 10:49, uncommitted until asked).
-- Fork app reinstalled on the phone afterwards.
+- Fork now uses the same code: iOS/LockBounce.swift + tests, lock section of OpenSidecarPhoneApp.swift identical to the PR. Committed + pushed 6234f20 (12-09 ~11:00); lock test on the fork app passed (long + quick lock).
+- The phone runs the normal fork app (bundle local.extrascreen.ios) again.
+- PR state: waiting for upstream review. Nothing else pending on it.
+- Build gotchas: tests target is `OpenSidecarMacTests` (not MacTests); signed iOS builds need `DEVELOPMENT_TEAM` from `.env` (`set -a; . ./.env`), PR builds go to ../build/dd-pr-ios.
+- **Free Apple ID = 7-day signature (2026-12-09).** Developer Mode must stay on (user won't pay for a dev account). `opendisplay/resign.sh` rebuilds, re-signs and reinstalls the phone app (`./resign.sh`); a daily launchd job `local.extrascreen.resign` (10:00, `--auto`) does nothing until < 2 days are left, then deletes the cached profile (Xcode reuses it otherwise), rebuilds into ../build/dd-ios, installs without launching and shows a Mac notification. Log: `~/Library/Logs/Extra Screen Dev/resign.log`. Off: `./resign.sh --remove-schedule`. All paths tested, incl. a launchd-started forced renewal (keychain OK). Current signature valid until 2026-12-16; first scheduled renewal ~12-14.
 - Capture-rounding PR skipped: duplicate of upstream #413 / #507. Commenting on #507 with our data needs the owner's OK.
 - If upstream asks for changes: edit in ../pr-lock, commit, `git push fork fix/ios-lock-bounce` (separate calls). Never push to peetzweg directly.
 

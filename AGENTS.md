@@ -117,6 +117,10 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
 - The owner's free Personal Team is in `.env`; signed builds go to the default
   DerivedData and are what the owner runs (permissions are tied to that
   signature). Install on the iPhone: `xcrun devicectl device install app --device <UDID> <DerivedData>/Debug-iphoneos/OpenSidecariOS.app`.
+- Free team = the iPhone app's signature lasts 7 days (Developer Mode stays on).
+  `./resign.sh` rebuilds into `../build/dd-ios`, re-signs, installs and launches;
+  a daily launchd job (`local.extrascreen.resign`, `--auto`) renews it when
+  < 2 days are left (log: `~/Library/Logs/Extra Screen Dev/resign.log`).
 - Logs on the Mac: `~/Library/Logs/Extra Screen Dev/opendisplay.log` (grep `video channel`).
 
 ## iPad Air 1 (iOS 12) — separate client

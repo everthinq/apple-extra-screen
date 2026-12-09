@@ -18,6 +18,8 @@ Built 2026-12-08. Repo (public since 2026-12-09, GPL-3.0 like upstream): github.
 - The apps are named **"Extra Screen"**, so they install next to the App Store "OpenDisplay" without clashing.
 
 ## One-time setup (≈15 min)
+
+> Free Apple ID: the phone app's signature lasts 7 days and needs Developer Mode on. `./resign.sh` (in `opendisplay/`) rebuilds, re-signs and reinstalls it; a daily launchd job (`./resign.sh --install-schedule`) does it automatically when < 2 days are left.
 1. **Apple ID in Xcode** (on the MacBook Air M1): Xcode → Settings → Accounts → **+** → Apple ID. A free account works: the iPhone app then expires every 7 days (reinstall = press Run again).
 2. **Team ID:** in Xcode → Settings → Accounts, select your team. Then:
    ```bash
