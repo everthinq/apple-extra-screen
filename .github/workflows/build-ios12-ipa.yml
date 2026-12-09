@@ -1,0 +1,57 @@
+# Fork: builds the unsigned iOS 12 iPad app (ios12-client/) with Xcode 16.x.
+# Xcode 26+ only targets iOS 15+; the macos-15 runner still ships Xcode 16.
+# Sign + install the .ipa with Impactor/Sideloadly (free Apple ID).
+name: Build iOS 12 IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [extra-screen]
+    paths:
+      - "ios12-client/**"
+      - ".github/workflows/build-ios12-ipa.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode 16.x
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_16*.app | sort -V | tail -n 1)
+          if [ -z "$XCODE" ]; then
+            echo "::error::No Xcode 16.x on this runner image; iOS 12 builds need Xcode 16 or older."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Build (unsigned)
+        working-directory: ios12-client/iOS
+        run: |
+          xcodebuild \
+            -project LegacyPadDisplay.xcodeproj \
+            -target LegacyPadDisplay \
+            -sdk iphoneos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        working-directory: ios12-client/iOS
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/LegacyPadDisplay.app Payload/
+          zip -qry LegacyPadDisplay.ipa Payload
+          ls -l LegacyPadDisplay.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LegacyPadDisplay-ipa
+          path: ios12-client/iOS/LegacyPadDisplay.ipa
