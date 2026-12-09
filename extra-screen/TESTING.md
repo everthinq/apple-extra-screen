@@ -115,7 +115,8 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 
 - ✅ 2026-12-09 00:44 Wi-Fi, Safari 60 fps video, Balanced: **59–60 fps steady, 0–1 hitches, 0 stalls, e2e p50 25 / p95 28–32 ms, 0 skips**. The 45–55 fps before was Chrome dropping frames itself (Stats for nerds "Dropped frames" rose on the MacBook screen too). Use Safari for video.
 
-- ⚠️ Gotcha: `xcodebuild test ... CODE_SIGNING_ALLOWED=NO` with the default DerivedData overwrites the signed "Extra Screen Dev.app" with an ad-hoc copy → macOS drops Screen Recording/Accessibility. Run tests with `-derivedDataPath /tmp/es-tests` (or rebuild signed afterwards).
+- ⚠️ Gotcha (2026-12-09): Dock stopped popping up at the bottom after ~130 virtual-display add/removes in one day (Dock process 3 days old) — macOS kept it on a vanished screen. Fix: `killall Dock` (relaunches at once). Not an app bug; if it recurs after few display changes, investigate. Similar-looking but normal: with the device screen placed BELOW the Mac, the cursor slides onto it instead of hitting the bottom edge.
+- ⚠️ Gotcha: `xcodebuild test ... CODE_SIGNING_ALLOWED=NO` with the default DerivedData overwrites the signed "Extra Screen Dev.app" with an ad-hoc copy → macOS drops Screen Recording/Accessibility. Run tests ONLY with `-derivedDataPath ../build/dd` (or rebuild signed afterwards).
 
 ## Test D — cable switching (2026-12-09 01:16–01:20)
 - 10× plug/unplug: switch itself ~0.1 s each way; user: "mostly under 1 s, very smooth"; once ~5 s freeze (USB→Wi-Fi).
