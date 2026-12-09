@@ -2,10 +2,16 @@
 
 Status (2026-11-30): research only. No iMac bought yet. Nothing built.
 **2026-12-09 (later): iPhone tests A–F done + adaptive TCP/UDP on Wi-Fi + two code-review rounds fixed (switching recalibrated on live 5 s data; lock/unlock verified live; review #3: café Wi-Fi support dropped, simple AWDL rule kept); next = iPad Air 1.**
-**2026-12-09 WORKS on the iPhone 11 Pro Max (cable + router Wi-Fi + AWDL); first device-test fixes pushed; next = iPhone tests D/E/F, Wi-Fi pacing/bitrate, iPad Air 1 — see PLAN.md status + TESTING.md.**
-**2026-12-08 BUILT + review-fixed + PUSHED to github.com/everthinq/apple-extra-screen (public since 2026-12-09) (branch `extra-screen`; local clone `opendisplay/`; agent guide = its AGENTS.md, human intro = its README banner; doc copies in its `extra-screen/` folder — these files here are the masters); test with TESTING.md — iPhone 11 Pro Max iOS 27.2 first, then iPhone 17 iOS 27.2 (maybe), iPad Air 1 later; sender = MacBook Air M1.**
-**2026-12-08 re-review: PLAN.md rewritten from OpenDisplay's own measurements — M1 can't do 5K60 (encoder-bound, ~20 fps at 5K 1:1); iMac decode fine; cable stays TCP; wireless = UDP+NACK over router Wi-Fi or AWDL (measure which); iPad iOS 12 builds via GitHub Actions Xcode 16.**
-**2026-12-08: scope widened to iPhone 11 Pro Max + iPad Air 1 (MD788KN/B, owned) as receivers too. BUILD PLAN → PLAN.md (base = OpenDisplay fork + iOS 12 client; new = AWDL UDP transport + cable/AWDL switching).**
+
+## ✅ Upstream PR opened (2026-12-09 10:20) — iOS 27 lock bounce
+
+- PR: https://github.com/peetzweg/opendisplay/pull/562 (from everthinq:fix/ios-lock-bounce, worktree ../pr-lock, commit 3a0723e).
+- Hardware test on the PR build (USB): both lock tests passed — bounce ignored at +0.16 s, Mac stayed asleep while locked, reconnected on unlock.
+- Review round 1 (4 findings) fixed in commit bd0a8d1 (protected-data gate, systemUptime window, unlock clears lock); re-tested on hardware, PR body updated.
+- Fork now uses the same code: iOS/LockBounce.swift + tests copied, lock section of OpenSidecarPhoneApp.swift identical to the PR (12-09 10:49, uncommitted until asked).
+- Fork app reinstalled on the phone afterwards.
+- Capture-rounding PR skipped: duplicate of upstream #413 / #507. Commenting on #507 with our data needs the owner's OK.
+- If upstream asks for changes: edit in ../pr-lock, commit, `git push fork fix/ios-lock-bounce` (separate calls). Never push to peetzweg directly.
 
 ## 1. Goal
 - Own "DisplayBridge": use the user's **iPhone 11 Pro Max, iPad Air 1 (MD788KN/B, owned, iOS 12) or a used 27" 5K iMac** as a second display for the MacBook Air M1 — as efficiently as possible (any language/tech).

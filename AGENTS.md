@@ -73,7 +73,9 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   asleep/stopped: a locked phone must never accept the Mac's wake retries);
   an activation during a sleep close re-arms after it. iOS 27 bounces the
   scene to active ~0.1 s after a lock: scenePhase activations within 1.5 s are
-  ignored, re-checked when the window ends (quick real unlock).
+  ignored, re-checked when the window ends (quick real unlock). `iOS/LockBounce.swift`
+  (monotonic `systemUptime` clock); activations while protected data is gone are
+  ignored too; an unlock notification ends the lock. Same code as upstream PR #562.
 - **No UDP video over AWDL**: the receiver gets the datagrams but its replies
   (reports, NACKs) never reach the Mac (not the firewall). TCP there, as upstream.
 - **Adaptive TCP/UDP on Wi-Fi (the owner wants it adaptive — don't hard-wire a mode).**

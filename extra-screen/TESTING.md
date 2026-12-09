@@ -143,3 +143,6 @@ Wi-Fi is clean, then 20–30 s bursts of p95 ~100 ms (radio hopping, app's AWDL 
 - Café / client-isolated Wi-Fi support DROPPED (owner uses the cable there): no idle AWDL advertising, no router→AWDL dial fallback, no AWDL→router migration. Back to: phone AWDL only with no Wi-Fi interface (test C).
 - Fixed: quick unlock within 1.5 s (unlock notification bypasses the bounce filter; scenePhase bounce re-checked when the window ends); a connection non-ready > 5 s no longer counts as a session; activation during a sleep close re-arms after it; ensureListening skips during a TCP-only restart; superseded dial states ignored; pathUsesAWDL cleared on reconnect.
 - Live: Wi-Fi p95 29-31 ms; lock 21 s → reconnect 3 s after unlock; quick lock 2.2 s → reconnect 3 s after unlock. ✅
+
+## Upstream PR work (paused 2026-12-09 ~03:50)
+- Lock-bounce fix opened upstream as peetzweg/opendisplay#562 (PR build passed both lock tests 12-09; fork app reinstalled).
