@@ -7,7 +7,7 @@ Built 2026-12-08. Repo (public since 2026-12-09, GPL-3.0 like upstream): github.
 |---|---|---|---|
 | **1** | **iPhone 11 Pro Max** | **iOS 27.2** | **← test first (main focus)** |
 | 2 | iPhone 17 (maybe) | iOS 27.2 | optional, after #1 |
-| 3 | iPad Air 1 (MD788KN/B) | iOS 12.5.x | ⏰ **reminder: test this too** (see "iPad" below) |
+| 3 | iPad Air 1 (MD788KN/B) | iOS 12.5.x | ✅ Phase 0 works over USB 2026-12-09 (H.264 2048×1536@60 Best); ⏰ measure fps/latency + Wi-Fi |
 
 ⏰ **Reminder: the sender in every test is the MacBook Air M1** (macOS 27.2). All Mac-side steps below run on it.
 
@@ -66,7 +66,7 @@ Same table as above.
 
 ## iPad Air 1 (iOS 12) — ⏰ don't forget
 - It works **today over TCP** (cable and Wi-Fi) with this Mac build: the iOS 12 client speaks the same protocol, and the new parts are optional add-ons it simply doesn't ask for.
-- Install: download `LegacyPadDisplay.ipa` from github.com/cuongpham1/ipad-iphone-second-monitor-ios12-free/releases → Sideloadly → your Apple ID → trust on the iPad. Source is in `~/Projects/imac-display/ios12-client`.
+- Install (done 2026-12-09): `LegacyPadDisplay.ipa` v0.1.1 (copy in `../build/ipad/`) → **Impactor** signed in with a free Apple ID (any Apple ID; the iPad's own iCloud account/password is not needed) → tick only **Auto Refresh** → Settings → General → Profiles & Device Management → Trust. Impactor re-signs automatically when < 3 days left and the iPad is connected; LaunchAgent `local.impactor.tray` starts it hidden at login. Xcode 27 can't see iOS 12 devices, so `resign.sh` can't do the iPad. Source is in `~/Projects/imac-display/ios12-client`.
 - **Not yet in the iPad app:** the UDP path and AWDL. That's the next build step after the iPhone results (built in GitHub Actions with Xcode 16, since this Mac's Xcode 27 can't target iOS 12).
 - Also measure: does it reach 60 fps at 2048×1536, or only ~30? (Overlay isn't in the iOS 12 client; watch for smoothness and note it.)
 
