@@ -7,6 +7,8 @@ iPhone / iPad / any Mac as a second screen for a MacBook Air M1, over cable
 switching. The upstream rules below still apply to code quality, but this fork
 is not shipped to anyone.
 
+**Sound (2026-12-09 night):** "Sound plays on: Mac / Both / Device" works on the iPhone and the iPad Air 1 (iOS 12 app 0.2.1 in `ios12-client/`); Both-mode sync PARKED (no zero-delay fix exists; only option = delay the Mac to match the device; build only if asked). Stuck Dock is auto-fixed (`Mac/DockRescue.swift`, after a display is added or removed).
+
 **State (2026-12-09):** **works on an iPhone 11 Pro Max (iOS 27.2)** from the
 MacBook Air M1 — cable 59 fps / p95 18–20 ms; router Wi-Fi 57–60 fps / p95
 25–32 ms (Quality Balanced); test C (no shared Wi-Fi, AWDL) passes over TCP.
@@ -91,8 +93,9 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   flooding Wi-Fi: TCP p95 140–209 ms → UDP ~30–50 ms → back to TCP after 60 s;
   no false switch on clean Wi-Fi. Cable and AWDL stay TCP.
 - **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
-- "Dock won't pop up": macOS Dock stuck on a vanished virtual screen. **Handled automatically**
-  by `Mac/DockRescue.swift` (`killall Dock` 1.5 s after any display removal, debounced, and 2 s
+- "Dock won't pop up" / Dock clicks don't raise apps: macOS Dock stuck after a virtual screen
+  comes or goes. **Handled automatically** by `Mac/DockRescue.swift` (`killall Dock` 1.5 s after
+  any display is added OR removed, debounced, and 2 s
   after quitting with devices connected; off: `dockRescueDisabled -bool YES`). Check the
   arrangement too (device below the Mac = no bottom edge).
 - Debug knobs (`defaults write local.extrascreen.mac.debug …`, for A/B tests only — leave unset):
@@ -135,7 +138,7 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
   is the next build step after the iPhone results.
 
 ## Not built yet
-- Sound in sync between Mac and device in "Both" (device lags by its jitter buffer + network).
+- PARKED (build only if asked): sound in sync between Mac and device in "Both". No zero-delay fix exists; the only option is delaying the Mac's sound by the device's reported latency (aE2e50), so both play ~0.1–0.2 s late.
 - Delay-based bitrate adaptation / pacing on Wi-Fi (the UDP path sends at the
   fixed preset bitrate and has no congestion back-off).
 - UDP + AWDL in the iOS 12 client. Hardware-measured numbers for anything.
