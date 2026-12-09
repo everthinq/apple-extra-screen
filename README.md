@@ -2,7 +2,7 @@
 >
 > Use an **iPhone, iPad or any Mac as a second screen** for a MacBook Air M1, over a
 > **cable or wireless** — including **AWDL** (the direct Wi-Fi link AirDrop uses, no
-> router needed) — with automatic switching. Private repo, not distributed.
+> router needed) — with automatic switching. Personal project, shared as-is (GPL-3.0, like upstream); no builds are distributed.
 >
 > **What's different from OpenDisplay**
 > - **Adaptive wireless video: TCP or UDP, chosen automatically.** On clean Wi-Fi it uses TCP

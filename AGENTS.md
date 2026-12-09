@@ -1,6 +1,6 @@
 # Read first: this is the "Apple extra screen app" fork
 
-This repo is a **personal, private fork** of OpenDisplay
+This repo is a **personal fork** of OpenDisplay (public since 2026-12-09, GPL-3.0 like upstream)
 (github.com/everthinq/apple-extra-screen, branch `extra-screen`). The goal:
 iPhone / iPad / any Mac as a second screen for a MacBook Air M1, over cable
 **and** wireless (router Wi-Fi or AWDL, the link AirDrop uses), with automatic
@@ -24,7 +24,7 @@ repo) and are the newest; the `extra-screen/` copies are snapshots — keep both
 in sync when you change them.
 
 ## Git
-- `origin` = github.com/everthinq/apple-extra-screen (private). Push only there,
+- `origin` = github.com/everthinq/apple-extra-screen (public — never commit personal data: names, emails, device ids, team id, IPs). Commits use the GitHub noreply identity (repo-local git config). Push only there,
   and only when the owner asks.
 - `upstream` = github.com/peetzweg/opendisplay. Never push or open PRs there.
   Pull upstream updates with `git fetch upstream && git merge upstream/main`.
