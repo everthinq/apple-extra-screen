@@ -8,15 +8,19 @@
 // screen created right after a removal-rescue → Dock clicks stopped raising
 // apps). So: shortly after any display is added or removed, and once after
 // this app quits, restart the Dock. Debounced, so a burst of removals (several
-// devices, a canvas rebuild) costs one restart. Off switch for A/B tests:
+// devices, a canvas rebuild) costs one round. Two restarts per round (+1.5 s, +6 s): one
+// restart 1.5 s after an add was too early on 2026-12-09. Off switch for A/B tests:
 // `defaults write local.extrascreen.mac.debug dockRescueDisabled -bool YES`.
 
 import CoreGraphics
 import Foundation
 
 enum DockRescue {
-    private static let delay: TimeInterval = 1.5
-    private static var pending: DispatchWorkItem?
+    /// Two restarts: the first one fast; the second once the new screen has
+    /// settled (seen 2026-12-09: a restart 1.5 s after an iPad screen was
+    /// added was too early, Dock clicks still didn't raise apps).
+    private static let delays: [TimeInterval] = [1.5, 6]
+    private static var pending: [DispatchWorkItem] = []
     private static var installed = false
 
     private static var disabled: Bool {
@@ -36,14 +40,15 @@ enum DockRescue {
 
     private static func schedule(_ what: String) {
         guard !disabled else { return }
-        pending?.cancel()
-        let work = DispatchWorkItem {
-            pending = nil
-            Log.info("dock rescue: a display was \(what) — restarting the Dock")
-            run("/usr/bin/killall", ["Dock"])
+        pending.forEach { $0.cancel() }
+        pending = delays.map { delay in
+            let work = DispatchWorkItem {
+                Log.info("dock rescue: a display was \(what) — restarting the Dock (+\(delay)s)")
+                run("/usr/bin/killall", ["Dock"])
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return work
         }
-        pending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// At quit: our virtual displays vanish when the process exits, after any

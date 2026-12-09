@@ -94,7 +94,7 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   no false switch on clean Wi-Fi. Cable and AWDL stay TCP.
 - **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
 - "Dock won't pop up" / Dock clicks don't raise apps: macOS Dock stuck after a virtual screen
-  comes or goes. **Handled automatically** by `Mac/DockRescue.swift` (`killall Dock` 1.5 s after
+  comes or goes. **Handled automatically** by `Mac/DockRescue.swift` (`killall Dock` twice, 1.5 s and 6 s after
   any display is added OR removed, debounced, and 2 s
   after quitting with devices connected; off: `dockRescueDisabled -bool YES`). Check the
   arrangement too (device below the Mac = no bottom edge).
