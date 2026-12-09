@@ -60,6 +60,8 @@ targets:
         NSLocalNetworkUsageDescription: OpenDisplay connects to your iPad or iPhone over the local network in WiFi mode.
         NSBonjourServices: ["_opensidecar._tcp"]
         LSApplicationCategoryType: public.app-category.utilities
+        # Fork: "Sound plays on" captures system audio with a Core Audio tap.
+        NSAudioCaptureUsageDescription: Plays this Mac's sound on the connected iPhone or iPad.
         # --- Sparkle auto-update (issue #52) ---
         # The appcast feed is hosted on the landing-page site at the custom
         # domain. The release workflow publishes appcast.xml so this URL
@@ -184,6 +186,11 @@ targets:
       - MacReceiver/FullscreenPreference.swift
       - iOS/ReceiverPanelGeometry.swift
       - iOS/LockBounce.swift
+      - Shared/FrameCodec.swift
+      - Shared/AudioPacket.swift
+      - Shared/AudioJitterBuffer.swift
+      - Mac/AudioEncoder.swift
+      - Mac/SystemAudioTap.swift
     settings:
       base:
         # A hostless test bundle: the sources under test are compiled straight

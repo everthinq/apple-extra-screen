@@ -41,6 +41,7 @@ in sync when you change them.
 | Encoder slots | `MacSender.maxPendingEncodes` = 2 | M1 HEVC encodes take 10–15 ms |
 | Capture check | `Mac/CaptureSourceCheck.swift` `same(_:_:)` | rects equal within 0.5 pt |
 | Hello field | `Mac/PhoneInfo.swift` → `videoPort` | additive: old receivers (incl. the iOS 12 client) simply stay on TCP |
+| Sound: Mac / Both / Device | `Mac/SystemAudioTap.swift` (Core Audio process tap, macOS 14.2+) + MacSender `applyAudioRouting`, `handleTapPCM`, `sendAudio`; picker `SenderController.audioOutput` | upstream audio PR #274 underneath (typed frames pv 4, `Shared/FrameCodec.swift`, `AudioPlayer`); tap only while a pv-4 receiver is connected, stops 1.5 s after it's gone (never leaves the Mac muted); audio frames always tagged, sent on `queue`; SCK audio only as a < 14.2 fallback |
 | Tests | `MacTests/UDPVideoTests.swift` (14) | incl. an 8%-loss reorder simulation with heartbeats |
 
 Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (video, fork)**.
@@ -133,6 +134,7 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
   is the next build step after the iPhone results.
 
 ## Not built yet
+- Sound in sync between Mac and device in "Both" (device lags by its jitter buffer + network). Audio in the iOS 12 client.
 - Delay-based bitrate adaptation / pacing on Wi-Fi (the UDP path sends at the
   fixed preset bitrate and has no congestion back-off).
 - UDP + AWDL in the iOS 12 client. Hardware-measured numbers for anything.

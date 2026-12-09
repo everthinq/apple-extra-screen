@@ -226,6 +226,24 @@ final class SenderController: ObservableObject {
     @Published var quality = StreamQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .best {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
     }
+    /// Where the Mac's sound plays while a device is connected (fork). "Mac"
+    /// by default: an update never starts sending sound to a device unasked.
+    /// With a Core Audio tap (macOS 14.2+) it applies live; without one the
+    /// ScreenCaptureKit fallback needs a capture restart.
+    @Published var audioOutput = AudioOutput.current {
+        didSet {
+            UserDefaults.standard.set(audioOutput.rawValue, forKey: AudioOutput.defaultsKey)
+            UserDefaults.standard.removeObject(forKey: "audioEnabled")
+        }
+    }
+
+    func applyAudioOutput() {
+        if SystemAudioTap.isSupported {
+            sessions.forEach { $0.sender.audioRoutingChanged() }
+        } else {
+            restartAll()
+        }
+    }
 
     var running: Bool { !sessions.isEmpty }
 
@@ -1217,6 +1235,19 @@ struct ContentView: View {
                     }
                     .onChange(of: controller.quality) { controller.restartAll() }
                     Text(controller.quality.explanation)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker("Sound plays on", selection: $controller.audioOutput) {
+                        ForEach(AudioOutput.allCases, id: \.self) { o in
+                            Text(o.label).tag(o)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: controller.audioOutput) { controller.applyAudioOutput() }
+                    Text("Device = sound only on the iPhone/iPad (Mac muted while it's connected; needs macOS 14.2+, otherwise like Both); Both = Mac and device. Needs a receiver with audio support; on others the Mac keeps its sound.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

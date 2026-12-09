@@ -16,6 +16,7 @@
 import ScreenCaptureKit
 import Network
 import CoreMedia
+import AVFoundation
 import AppKit
 
 enum CaptureMode: String {
@@ -78,6 +79,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var connection: NWConnection?
     private var virtualDisplay: VirtualDisplay?
     private let queue = DispatchQueue(label: "sender.video")
+    /// Audio runs on its own queue: sharing the video queue would let an
+    /// encode hiccup on either stream stall the other, and video is the one
+    /// with a frame deadline.
+    private let audioQueue = DispatchQueue(label: "sender.audio")
 
     // The dial target. Written on `queue` only (after init): the controller
     // can migrate a live session between transports via switchTransport.
@@ -164,6 +169,36 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return helloSeenOnConnection && lastHello?.videoCaps?.contains(where: {
             $0.codec.lowercased() == VideoStreamConfiguration.hevcCodec }) == true
     }
+    /// System-audio capture and encode. Nil until a session enables audio.
+    /// Touched only on `audioQueue`.
+    private var audioEncoder: AudioEncoder?
+    /// Whether ScreenCaptureKit should capture audio. Only a fallback on
+    /// macOS 14.0–14.1: from 14.2 the Core Audio tap (`systemAudioTap`)
+    /// captures instead, so the setting can change live and mute the Mac.
+    /// Read fresh at capture setup; SenderController restarts capture when
+    /// the setting changes on a system without taps.
+    private var audioEnabled: Bool {
+        AudioOutput.current != .mac && !SystemAudioTap.isSupported
+    }
+    /// Fork: "Sound plays on" via a Core Audio tap. Touched only on `audioQueue`.
+    private var systemAudioTap: SystemAudioTap?
+    private var tapEncoder: AudioEncoder?
+    /// When the tap last saw no audio-capable receiver (uptime seconds);
+    /// after `tapGraceSeconds` it stops, so the Mac never stays muted with
+    /// nobody listening. A cable/Wi-Fi switch (~0.1 s) stays inside it.
+    private var tapIdleSince: TimeInterval?
+    private let tapGraceSeconds: TimeInterval = 1.5
+    private var audioPacketsSent = 0
+    private var audioDropsThisWindow = 0
+    private var loggedAudioUnsupportedPeer = false
+    /// Whether this connection's receiver speaks tagged framing (protocol 4+).
+    ///
+    /// Per-connection, and false until the receiver's `hello` proves otherwise:
+    /// the handshake itself cannot be tagged, because at the moment we send it
+    /// we do not yet know what the peer understands. Reset on every new
+    /// connection — a reconnect may reach a different device, and a stale true
+    /// here would tag frames at a receiver that cannot read them.
+    private var peerSpeaksTaggedFrames = false
     private var stopped = false
     // The liveness monitors are self-rescheduling chains guarded only by
     // `stopped`; arm them at most once per instance so a double start() can't
@@ -1361,6 +1396,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // the encoder for ~13ms — headroom prevents SCK starvation drops.
         config.queueDepth = 8
         config.showsCursor = !localCursor
+        // System audio on the SAME stream as video, so both arrive stamped by
+        // one capture clock and stay in sync without a second mechanism.
+        // Excluding our own process keeps a Mac receiver's playback from being
+        // captured and sent back to itself.
+        let wantsAudio = audioEnabled
+        config.capturesAudio = wantsAudio
+        config.excludesCurrentProcessAudio = true
 
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
@@ -1395,6 +1437,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+            if wantsAudio {
+                // A failure here must not cost the user their display: log it and
+                // stream video alone.
+                do {
+                    try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
+                    audioQueue.sync { audioEncoder = AudioEncoder() }
+                } catch {
+                    Log.info("audio: stream output unavailable (\(error)) — video only")
+                }
+            } else {
+                audioQueue.sync { audioEncoder = nil }
+            }
             self.stream = stream
             try await stream.startCapture()
         } catch {
@@ -1442,6 +1496,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stop() {
         stopped = true
+        audioQueue.async { [weak self] in self?.stopSystemAudioTap() }
         invalidateCapturePipeline(discardingLastFrame: true)
         stopCursorPositionEcho()
         cursorImageTimer?.cancel()
@@ -1745,6 +1800,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Bookkeeping shared by both transports once a connection is live.
     private func becomeReady(_ conn: NWConnection) {
         Log.info("connection ready to \(endpointName)")
+        // Back to legacy framing until this connection's receiver identifies
+        // itself: a reconnect can land on a different device than the last one.
+        // Reset before anything is sent on the new connection.
+        peerSpeaksTaggedFrames = false
+        loggedAudioUnsupportedPeer = false
+        // A new receiver has no codec config, so the next packet must carry it.
+        audioQueue.async { [weak self] in
+            self?.audioEncoder?.reset()
+            self?.tapEncoder?.reset()
+        }
         connectionGeneration &+= 1
         let readyGeneration = connectionGeneration
         // Every session starts on TCP with a fresh auto-transport history.
@@ -2595,10 +2660,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // so one file holds both ends of the story.
             if let json = try? JSONSerialization.data(withJSONObject: obj),
                let line = String(data: json, encoding: .utf8) {
-                Log.info("PHONE-STATS \(line) | mac enc↓=\(dropsEncThisWindow) net↓=\(dropsNetThisWindow) pending=\(pendingSends)")
+                // The receiver's own audio counters ride in `line` (aPkt/aKB);
+                // ours are appended so a discrepancy between sent and arrived
+                // is visible on one line.
+                Log.info("PHONE-STATS \(line) | mac enc↓=\(dropsEncThisWindow) net↓=\(dropsNetThisWindow) pending=\(pendingSends)"
+                         + " aSent=\(audioPacketsSent) a↓=\(audioDropsThisWindow)")
                 applyTransportPolicy(stats: obj)
                 dropsEncThisWindow = 0
                 dropsNetThisWindow = 0
+                audioPacketsSent = 0
+                audioDropsThisWindow = 0
             }
         case "videoAck":
             // Probe datagrams of THIS flow arrive (nonce matches): move video
@@ -2661,6 +2732,26 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // message types. Sending on every hello is idempotent — the
                 // phone dedupes by content.
                 sendWelcome()
+                // Only now, with `welcome` already handed to the connection
+                // untagged, may we start tagging. The receiver cannot know our
+                // protocol version until it reads that message, so a frame
+                // tagged before this point would arrive at a peer still
+                // deframing by the legacy rules and be misread as video.
+                // Ordering, not just the value, is what makes this correct.
+                let tagged = info.protocolVersion >= WireProtocol.taggedFrameVersion
+                if tagged != peerSpeaksTaggedFrames {
+                    peerSpeaksTaggedFrames = tagged
+                    Log.info("framing: \(tagged ? "tagged" : "legacy") (receiver pv \(info.protocolVersion))")
+                    // Packets encoded before the latch were dropped, possibly
+                    // the one carrying the AAC config: make the next carry it.
+                    if tagged {
+                        audioQueue.async { [weak self] in
+                            self?.audioEncoder?.reset()
+                            self?.tapEncoder?.reset()
+                        }
+                    }
+                }
+                applyAudioRouting()
                 if let selected = activeStreamConfigurationSnapshot, peerAcceptsActiveCodec {
                     sendStreamConfiguration(selected)
                 }
@@ -2828,6 +2919,14 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream,
                 didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
                 of type: SCStreamOutputType) {
+        // Audio arrives on audioQueue, video on queue — dispatched by SCK to
+        // whichever queue the output was registered with, so this method runs
+        // on both and must route before touching any video state.
+        if type == .audio {
+            guard stream === self.stream, CMSampleBufferIsValid(sampleBuffer) else { return }
+            handleAudio(sampleBuffer)
+            return
+        }
         guard stream === self.stream,
               type == .screen,
               CMSampleBufferIsValid(sampleBuffer),
@@ -2889,6 +2988,172 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = nil
         stream.stopCapture { _ in }
         scheduleCaptureRecovery()
+    }
+
+    // MARK: - Audio capture (runs on audioQueue)
+
+    /// Encode one captured audio buffer and put it on the wire.
+    ///
+    /// Everything here is best-effort by design: audio must never be able to
+    /// stall video or end a session. A receiver too old to understand audio
+    /// frames, an encoder that will not build, a backed-up socket — each drops
+    /// the audio and leaves the display running.
+    private func handleAudio(_ sampleBuffer: CMSampleBuffer) {
+        guard connectionReady, let encoder = audioEncoder,
+              let format = sampleBuffer.formatDescription.map({ AVAudioFormat(cmAudioFormatDescription: $0) }),
+              let pcm = Self.pcmBuffer(from: sampleBuffer, format: format) else { return }
+        sendAudioPCM(pcm, encoder: encoder)
+    }
+
+    /// On `audioQueue`: encode PCM (from SCK or the tap) and put it on the wire.
+    private func sendAudioPCM(_ pcm: AVAudioPCMBuffer, encoder: AudioEncoder) {
+        guard connectionReady else { return }
+
+        // Audio frames only exist in the tagged framing of protocol 4+. Sending
+        // one to an older receiver would be read as video and corrupt the
+        // decoder, so this gate is load-bearing, not an optimisation.
+        guard peerSpeaksTaggedFrames else {
+            if !loggedAudioUnsupportedPeer {
+                loggedAudioUnsupportedPeer = true
+                Log.info("audio: receiver predates tagged frames — audio not sent")
+            }
+            return
+        }
+
+        // Late audio is worse than absent audio: if the socket is already
+        // backed up, drop this packet rather than deepening the queue.
+        pipelineLock.lock()
+        let backedUp = pendingSends >= maxPendingSends
+        pipelineLock.unlock()
+        if backedUp {
+            audioDropsThisWindow += 1
+            return
+        }
+
+        guard encoder.prepare(for: pcm.format),
+              let encoded = encoder.encode(pcm) else { return }
+
+        // Capture time on our own clock, matching the units the video path
+        // stamps frames with, so the receiver can align the two with the
+        // ping/pong offset it already maintains.
+        // Wall clock, matching the video path's `cap` stamp (see the telemetry
+        // prefix in the capture callback). CMSampleBuffer presentation stamps
+        // are mach uptime — seconds since boot — so using them here put audio
+        // on a different epoch from video: the receiver's latency calculation
+        // landed far outside its sanity window, was discarded, and both
+        // aE2e50 and avSkew read a permanent 0.
+        let ptsMs = Date().timeIntervalSince1970 * 1000
+
+        let packet = AudioPacket(codec: .aacLC,
+                                 hasConfig: encoded.hasConfig,
+                                 sampleRate: encoder.sampleRate,
+                                 channels: encoder.channels,
+                                 ptsMs: ptsMs,
+                                 payload: encoded.data)
+        sendAudio(packet.encoded())
+    }
+
+    // MARK: - Sound plays on: Mac / Both / Device (fork)
+
+    /// Re-read the "Sound plays on" setting and start, swap or stop the tap.
+    /// Safe from any thread; the controller calls it when the setting changes.
+    func audioRoutingChanged() {
+        queue.async { [weak self] in self?.applyAudioRouting() }
+    }
+
+    /// On `queue`: the tap runs only while a receiver that can play audio
+    /// (tagged frames, protocol 4+) is connected — never mute the Mac for a
+    /// device that would stay silent (e.g. the iOS 12 client).
+    private func applyAudioRouting() {
+        let output = AudioOutput.current
+        let wanted = !stopped && connectionReady && peerSpeaksTaggedFrames
+            && output != .mac && SystemAudioTap.isSupported
+        let mute = output == .device
+        audioQueue.async { [weak self] in
+            guard let self else { return }
+            guard wanted else { self.stopSystemAudioTap(); return }
+            if let tap = self.systemAudioTap, tap.mutesMac == mute, tap.isRunning { return }
+            self.stopSystemAudioTap()
+            let tap = SystemAudioTap(mutesMac: mute, queue: self.audioQueue) { [weak self] pcm in
+                self?.handleTapPCM(pcm)
+            }
+            // A tap that dies on its own (failed rebuild after an output-device
+            // change): drop it and try once more shortly.
+            tap.onFailure = { [weak self] in
+                self?.stopSystemAudioTap()
+                self?.queue.asyncAfter(deadline: .now() + 2) { self?.applyAudioRouting() }
+            }
+            self.tapIdleSince = nil
+            self.tapEncoder = AudioEncoder()
+            if tap.start() {
+                self.systemAudioTap = tap
+            } else {
+                self.tapEncoder = nil
+            }
+        }
+    }
+
+    /// On `audioQueue`.
+    private func stopSystemAudioTap() {
+        systemAudioTap?.stop()
+        systemAudioTap = nil
+        tapEncoder = nil
+        tapIdleSince = nil
+    }
+
+    /// On `audioQueue`, from the tap's IOProc (~every 10 ms): send, and act as
+    /// the watchdog that unmutes the Mac once the receiver is gone.
+    private func handleTapPCM(_ pcm: AVAudioPCMBuffer) {
+        guard !stopped, connectionReady, peerSpeaksTaggedFrames else {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let since = tapIdleSince {
+                if now - since > tapGraceSeconds {
+                    Log.info("audio tap: no audio receiver for \(tapGraceSeconds)s — stopping (Mac sound back)")
+                    stopSystemAudioTap()
+                }
+            } else {
+                tapIdleSince = now
+            }
+            return
+        }
+        tapIdleSince = nil
+        guard let encoder = tapEncoder else { return }
+        sendAudioPCM(pcm, encoder: encoder)
+    }
+
+    /// Copy a captured audio buffer into a PCM buffer the converter accepts.
+    private static func pcmBuffer(from sampleBuffer: CMSampleBuffer,
+                                  format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frames > 0,
+              let pcm = AVAudioPCMBuffer(pcmFormat: format,
+                                         frameCapacity: AVAudioFrameCount(frames)) else { return nil }
+        pcm.frameLength = AVAudioFrameCount(frames)
+        let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer,
+            at: 0,
+            frameCount: Int32(frames),
+            into: pcm.mutableAudioBufferList)
+        guard status == noErr else { return nil }
+        return pcm
+    }
+
+    /// Frame and send an audio packet. Separate from `sendFramed` because
+    /// audio must not touch the video path's pending-send accounting, which
+    /// drives frame-drop decisions.
+    private func sendAudio(_ payload: Data) {
+        // Fork: decide and send on `queue`, where the connection and the
+        // framing latch live. Checked on audioQueue alone, a reconnect between
+        // the check and the send could put an untagged audio frame on a new
+        // connection, which the receiver would decode as video. Audio is only
+        // ever framed tagged.
+        queue.async { [weak self] in
+            guard let self, let connection = self.connection, self.connectionReady,
+                  self.peerSpeaksTaggedFrames else { return }
+            let frame = FrameCodec.encode(payload, type: .audio, tagged: true)
+            connection.send(content: frame, completion: .contentProcessed { _ in })
+            self.audioPacketsSent += 1
+        }
     }
 
     private func isPipelineBackedUp() -> Bool {
@@ -3159,10 +3424,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Send on a connection whose `.ready` callback is currently being
     /// handled, before `connectionReady` opens the video path.
     private func sendJSONFrame(_ json: String, on connection: NWConnection) {
-        let payload = Data(json.utf8)
-        var header = UInt32(payload.count).bigEndian
-        var frame = Data(bytes: &header, count: 4)
-        frame.append(payload)
+        let frame = FrameCodec.encode(Data(json.utf8), type: .json,
+                                      tagged: peerSpeaksTaggedFrames)
         connection.send(content: frame, completion: .contentProcessed { _ in })
     }
 
@@ -3176,9 +3439,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             sendVideoOverUDP(payload, on: udp)
             return
         }
-        var header = UInt32(payload.count).bigEndian
-        var frame = Data(bytes: &header, count: 4)
-        frame.append(payload)
+        let frame = FrameCodec.encode(payload, type: .video,
+                                      tagged: peerSpeaksTaggedFrames)
         pendingSends += 1
         connection.send(content: frame, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
