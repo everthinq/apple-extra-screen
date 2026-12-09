@@ -119,8 +119,10 @@ xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -destination 'p
   signature). Install on the iPhone: `xcrun devicectl device install app --device <UDID> <DerivedData>/Debug-iphoneos/OpenSidecariOS.app`.
 - Free team = the iPhone app's signature lasts 7 days (Developer Mode stays on).
   `./resign.sh` rebuilds into `../build/dd-ios`, re-signs, installs and launches;
-  a daily launchd job (`local.extrascreen.resign`, `--auto`) renews it when
-  < 2 days are left (log: `~/Library/Logs/Extra Screen Dev/resign.log`).
+  a launchd job (`local.extrascreen.resign`, 10:00 + 18:00, `--auto`) renews
+  it when the phone's signature has < 3 days left (state in
+  `../build/dd-ios/installed-*`, written only after a successful install;
+  log: `~/Library/Logs/Extra Screen Dev/resign.log`).
 - Logs on the Mac: `~/Library/Logs/Extra Screen Dev/opendisplay.log` (grep `video channel`).
 
 ## iPad Air 1 (iOS 12) — separate client
