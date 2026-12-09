@@ -49,11 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Hand the updater to the control window, which is built outside the
         // SwiftUI App scene (NSHostingView), so it can offer the same button.
         MainWindow.updater = updater
+        DockRescue.install()   // fork: un-stick the Dock after screens go away
         let presentation = SenderController.shared.presentation
         NSApp.setActivationPolicy(presentation == .dock ? .regular : .accessory)
         if presentation != .menuBar {
             MainWindow.show()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // Our virtual displays disappear with the process: restart the Dock
+        // right after, or it can stay stuck on a screen that's gone.
+        if SenderController.shared.running { DockRescue.restartAfterExit() }
     }
 
     // Background/Dock modes: opening the app again (Spotlight, Finder, Dock

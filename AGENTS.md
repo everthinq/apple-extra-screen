@@ -91,12 +91,13 @@ Ports: 9000 TCP (video + control), 9001 UDP (cursor, upstream), **9002 UDP (vide
   flooding Wi-Fi: TCP p95 140–209 ms → UDP ~30–50 ms → back to TCP after 60 s;
   no false switch on clean Wi-Fi. Cable and AWDL stay TCP.
 - **2 encodes in flight** on the M1 (1 slot skipped 4–31 frames per 5 s; 2 → 0, p95 +2 ms).
-- User reports "Dock won't pop up" after many sessions: macOS Dock stuck on a vanished
-  virtual screen → `killall Dock` (seen 2026-12-09 after ~130 display add/removes). Check the
+- "Dock won't pop up": macOS Dock stuck on a vanished virtual screen. **Handled automatically**
+  by `Mac/DockRescue.swift` (`killall Dock` 1.5 s after any display removal, debounced, and 2 s
+  after quitting with devices connected; off: `dockRescueDisabled -bool YES`). Check the
   arrangement too (device below the Mac = no bottom edge).
 - Debug knobs (`defaults write local.extrascreen.mac.debug …`, for A/B tests only — leave unset):
   `videoTransport udp|tcp|auto` (default auto), `udpVideoDisabled -bool YES` (= tcp),
-  `peerToPeerDisabled -bool YES`, `maxPendingEncodes -int N`, `testPattern -bool true`
+  `peerToPeerDisabled -bool YES`, `dockRescueDisabled -bool YES`, `maxPendingEncodes -int N`, `testPattern -bool true`
   (steady 60 fps source — use it to measure smoothness; Chrome/YouTube can drop frames itself).
 
 ## Build and test (Xcode 27.2 on macOS 27)
