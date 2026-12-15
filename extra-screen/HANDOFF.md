@@ -124,3 +124,9 @@ Virtual display on sender (private `CGVirtualDisplay`) → ScreenCaptureKit capt
 - Login item: `~/Library/LaunchAgents/local.extrascreen.app.plist` (`open -g -a "Extra Screen Dev"`, RunAtLoad). Off: `rm` that plist.
 - Rebuild signed WITHOUT opening Xcode (from opendisplay/): `set -a; source .env; set +a; xcodebuild -project OpenSidecar.xcodeproj -scheme OpenSidecarMac -configuration Debug -allowProvisioningUpdates DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" build`, then copy the .app from DerivedData to /Applications.
 - ⚠️ NEVER launch `build/dd/.../Extra Screen Dev.app` (unsigned test copy): no Screen Recording → no extra display. Always the signed /Applications copy.
+
+## 2026-12-15 — iPhone dropped
+- Owner no longer uses the iPhone (screen too small). Only the iPad (Impactor) is kept.
+- Daily re-sign job `local.extrascreen.resign` unloaded; its plist moved to `~/Projects/imac-display/local.extrascreen.resign.plist.disabled` (move back to `~/Library/LaunchAgents` + `launchctl bootstrap gui/$(id -u) <plist>` to restore). `resign.sh` kept in the repo, unused.
+- Last manual run failed anyway: Xcode had no Apple ID signed in ("No Accounts"); add one in Xcode → Settings → Accounts if the iPhone ever comes back.
+- Phone cleanup (owner): delete the app, Developer Mode off (no restart when turning it off — only turning it on restarts).
